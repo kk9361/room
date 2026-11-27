@@ -22,8 +22,31 @@ from app.schemas.requests import (
 )
 from app.services.auth import current_user
 from app.services.context import audit, room_access, store, throttle
+from app.services.notifications import notify_user
 
 router = APIRouter(tags=["Rooms"])
+
+
+async def name_room_members(request, items):
+    """Enrich response snapshots, never rewrite historical membership records."""
+    ids = {member["user_id"] for room in items for member in room["members"]}
+    people = (
+        await store(request)
+        .db.users.find({"_id": {"$in": list(ids)}}, {"_id": 1, "display_name": 1, "username": 1, "avatar_data": 1})
+        .to_list(None)
+    )
+    lookup = {person["_id"]: person for person in people}
+    for room in items:
+        room["members"] = [
+            {
+                **member,
+                "display_name": lookup.get(member["user_id"], {}).get("display_name", "Former member"),
+                "username": lookup.get(member["user_id"], {}).get("username", ""),
+                "avatar_data": lookup.get(member["user_id"], {}).get("avatar_data"),
+            }
+            for member in room["members"]
+        ]
+    return items
 
 
 async def change_room(request, room, changes):
@@ -80,15 +103,17 @@ async def rooms(
     page_size: int = Query(20, ge=1, le=100),
     user=Depends(current_user),
 ):
-    return await store(request).page(
+    result = await store(request).page(
         "rooms", {"members": {"$elemMatch": {"user_id": user["_id"], "status": "active"}}}, page, page_size
     )
+    await name_room_members(request, result["items"])
+    return result
 
 
 @router.get("/rooms/{room_id}")
 async def get_room(room_id: str, request: Request, user=Depends(current_user)):
     room, _ = await room_access(request, room_id, user)
-    return public(room)
+    return (await name_room_members(request, [public(room)]))[0]
 
 
 @router.patch("/rooms/{room_id}")
@@ -112,7 +137,7 @@ async def members(room_id: str, request: Request, user=Depends(current_user)):
         await store(request)
         .db.users.find(
             {"_id": {"$in": [m["user_id"] for m in room["members"]]}},
-            {"_id": 1, "display_name": 1, "username": 1},
+            {"_id": 1, "display_name": 1, "username": 1, "avatar_data": 1},
         )
         .to_list(length=None)
     )
@@ -123,6 +148,7 @@ async def members(room_id: str, request: Request, user=Depends(current_user)):
                 **m,
                 "display_name": lookup.get(m["user_id"], {}).get("display_name", "Former member"),
                 "username": lookup.get(m["user_id"], {}).get("username", ""),
+                "avatar_data": lookup.get(m["user_id"], {}).get("avatar_data"),
             }
             for m in room["members"]
         ]
@@ -363,6 +389,17 @@ async def announce(room_id: str, body: Announcement, request: Request, user=Depe
         },
     )
     await audit(request, user, "announcement.create", "announcement", result["_id"], room_id)
+    for member in room["members"]:
+        if member["status"] == "active" and member["user_id"] != user["_id"]:
+            await notify_user(
+                request,
+                member["user_id"],
+                room_id,
+                "announcement.create",
+                "announcement",
+                result["_id"],
+                f"{user['display_name']}: {body.title}",
+            )
     return public(result)
 
 

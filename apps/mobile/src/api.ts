@@ -1,8 +1,10 @@
 import * as SecureStore from "expo-secure-store";
 import Constants from "expo-constants";
 import type { User } from "../../../packages/api-contract/types";
-const BASE: string =
-  Constants.expoConfig?.extra?.apiUrl || "http://10.0.2.2:8000/api/v1";
+import { normalizeMobileApiUrl } from "../config/api-url";
+const BASE = normalizeMobileApiUrl(Constants.expoConfig?.extra?.apiUrl, {
+  allowHttp: Constants.expoConfig?.extra?.allowDevelopmentHttp === true,
+});
 let token: string | null = null;
 let rotating: Promise<boolean> | null = null;
 let unauthorized: (() => void) | null = null;
@@ -21,8 +23,13 @@ export class ApiError extends Error {
   }
 }
 async function fetchWithTimeout(path: string, options: RequestInit) {
+  // Render's free service can need a minute to wake before login or refresh.
+  // Do not retry writes automatically: a timed-out expense may already exist.
   const controller = new AbortController(),
-    timeout = setTimeout(() => controller.abort(), 15000);
+    timeout = setTimeout(
+      () => controller.abort(),
+      path.startsWith("/auth/") ? 90000 : 30000,
+    );
   try {
     return await fetch(`${BASE}${path}`, {
       ...options,
@@ -155,8 +162,15 @@ export type {
   Expense,
   Balance,
   Transfer,
+  PaymentRequest,
   Settlement,
   Report,
+  AnalyticsReport,
+  MemberStatementData,
+  PaymentAttempt,
+  PaymentProfile,
+  AppNotification,
+  ActivityEvent,
   Announcement,
   Page,
 } from "../../../packages/api-contract/types";

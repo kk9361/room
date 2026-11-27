@@ -31,7 +31,15 @@ EXCLUDED = {
     "playwright-report",
 }
 TOP_LEVEL = {"apps", "backend", "packages", "scripts", "docs", "infra", "specification"}
-ROOT_FILES = {"README.md", ".gitignore", ".env.example", ".dockerignore", "package.json", "package-lock.json", "render.yaml"}
+ROOT_FILES = {
+    "README.md",
+    ".gitignore",
+    ".env.example",
+    ".dockerignore",
+    "package.json",
+    "package-lock.json",
+    "render.yaml",
+}
 
 
 def sources():
@@ -69,13 +77,19 @@ def main():
     if password:
         secrets.extend([password.encode(), unquote(password).encode()])
     build_files = []
-    for directory in (ROOT / "apps/web/.next/static", ROOT / "apps/mobile/dist"):
+    for directory in (
+        ROOT / "apps/web/.next/static",
+        ROOT / "apps/web/.next-qa/static",
+        ROOT / "apps/mobile/dist",
+    ):
         if directory.exists():
             build_files.extend(p for p in directory.rglob("*") if p.is_file())
     for path in [*files, *build_files]:
         content = path.read_bytes()
         if any(value in content for value in secrets):
-            raise RuntimeError(f"Private value found in source file: {path.relative_to(ROOT)}")
+            raise RuntimeError(
+                f"Private value found in source file: {path.relative_to(ROOT)}"
+            )
     with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for path in files:
             archive.write(path, "roommate-ledger/" + path.relative_to(ROOT).as_posix())

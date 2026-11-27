@@ -20,6 +20,9 @@ def public(document):
         "invitations",
         "unread_user_ids",
         "auth_version",
+        "financial_lock",
+        "utr_hash",
+        "idempotency_key",
     ):
         result.pop(key, None)
     return result

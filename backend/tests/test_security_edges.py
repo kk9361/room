@@ -1,9 +1,10 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 
-from app.core.security import now, verify_password
 from conftest import headers, login
 from test_workflows import make_expense
+
+from app.core.security import now, verify_password
 
 
 def db_call(client, fn):
@@ -103,6 +104,7 @@ def test_exact_percentage_and_nonparticipant_payer(client, household):
 
 def test_settlement_reject_cancel_and_duplicate_key(client, household):
     room, people = household
+    make_expense(client, room, people, total_paise=300, key="settlement-base-expense")
     root = f"/api/v1/rooms/{room['id']}"
     data = {
         "from_user_id": people[1]["user"]["id"],
@@ -130,10 +132,9 @@ def test_settlement_reject_cancel_and_duplicate_key(client, household):
         ).status_code
         == 200
     )
-    assert all(
-        x["net_paise"] == 0
-        for x in client.get(root + "/balances", headers=headers(people[0])).json()["items"]
-    )
+    balances = client.get(root + "/balances", headers=headers(people[0])).json()["items"]
+    assert next(x for x in balances if x["user_id"] == people[1]["user"]["id"])["net_paise"] == -100
+    assert sum(x["net_paise"] for x in balances) == 0
 
 
 def test_category_scope_announcements_and_platform_privacy(client, household):
@@ -202,7 +203,7 @@ def test_login_throttling_and_recovery_disabled(client):
     assert (
         client.post("/api/v1/auth/login", json={"identifier": "nobody", "password": "bad"}).status_code == 429
     )
-    assert client.post("/api/v1/auth/forgot-password").status_code == 503
+    assert client.post("/api/v1/auth/forgot-password", json={"email": "user@example.test"}).status_code == 503
 
 
 def test_kolkata_report_boundaries(client, household):

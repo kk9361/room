@@ -2,6 +2,7 @@ import { useSession } from "./session";
 import { Select } from "./ui";
 export function RoomSwitch() {
   const { room, rooms, setRoomId } = useSession();
+  if (!rooms.length) return null;
   return (
     <Select
       label="Current household"

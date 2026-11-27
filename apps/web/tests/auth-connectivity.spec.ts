@@ -15,9 +15,9 @@ test("configured API handles registration, login errors, refresh, protected page
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await expect(page.getByText("Invalid username/email or password", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "New here? Create an account" }).click();
+  await page.getByLabel("Email address", { exact: true }).fill("api-connectivity@example.test");
   await page.getByLabel("Your name", { exact: true }).fill("API Connectivity Member");
-  await page.getByLabel("Username", { exact: true }).fill("api_connectivity_member");
-  await page.getByLabel("Password (at least 12 characters)").fill("ConnectivityTest!123");
+  await page.getByLabel("Password (at least 6 characters)").fill("ConnectivityTest!123");
   const signedIn = page.waitForResponse((r) => r.url() === apiBase + "auth/login" && r.status() === 200);
   await page.getByRole("button", { name: "Create account", exact: true }).click();
   const token = (await (await signedIn).json()).access_token;

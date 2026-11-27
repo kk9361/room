@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Text, View, Alert } from "react-native";
+import { Text, View, Alert, Pressable } from "react-native";
 import { useRouter, Redirect } from "expo-router";
 import { useSession } from "../src/session";
 import { useResource } from "../src/hooks";
@@ -26,7 +26,7 @@ export default function Personal() {
       ? `/personal/expenses?page=${page}&search=${encodeURIComponent(search)}`
       : null,
   );
-  if (!user) return <Redirect href="/" />;
+  if (!user) return <Redirect href="/sign-in" />;
   return (
     <Screen
       title="My personal expenses"
@@ -35,6 +35,7 @@ export default function Personal() {
       refresh={result.refresh}
     >
       <ErrorMessage error={error || result.error} />
+      <Button title="Budgets & savings" secondary onPress={() => router.push("/planning")} />
       <Button
         title="Add personal expense"
         icon={<Plus size={18} color={colors.surface} strokeWidth={2.5} />}
@@ -52,7 +53,7 @@ export default function Personal() {
       />
       {result.data?.items.map((x) => (
         <Card key={x.id}>
-          <View style={styles.row}>
+          <Pressable style={styles.row} accessibilityRole="button" accessibilityLabel={`View ${x.description}`} onPress={() => router.push({ pathname: "/personal-detail", params: { expenseId: x.id } })}>
             <Text numberOfLines={2} style={[styles.heading, { flex: 1 }]}>
               {x.description}
             </Text>
@@ -63,9 +64,10 @@ export default function Personal() {
             >
               {money(x.amount_paise!)}
             </Text>
-          </View>
+          </Pressable>
           <Text style={styles.subtitle}>
             {x.expense_date}
+            {x.payment_method ? ` · ${x.payment_method.replaceAll("_", " ")}` : ""}
             {x.notes ? ` · ${x.notes}` : ""}
           </Text>
           <View style={styles.row}>

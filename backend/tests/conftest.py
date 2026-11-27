@@ -66,7 +66,12 @@ def household(client):
     for username in ("bob", "chris", "outsider"):
         result = client.post(
             "/api/v1/auth/register",
-            json={"username": username, "display_name": username.title(), "password": "MemberPassword!123"},
+            json={
+                "username": username,
+                "email": f"{username}@example.test",
+                "display_name": username.title(),
+                "password": "MemberPassword!123",
+            },
         )
         assert result.status_code == 201, result.text
         people.append(login(client, username, "MemberPassword!123"))

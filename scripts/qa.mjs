@@ -67,7 +67,7 @@ async function stop() {
 }
 try {
   if (!process.argv.includes('--backend-only')) await assertPortsFree(process.argv.includes('--serve-native') ? [apiPort] : [apiPort, webPort]);
-  mongo = await MongoMemoryServer.create({ binary: { version: "8.2.1" } });
+  mongo = await MongoMemoryServer.create({ binary: { version: "8.2.1" }, instance: { launchTimeout: 60000 } });
   const uri = mongo.getUri();
   const env = {
     ...process.env,

@@ -1,23 +1,77 @@
+import asyncio
+import logging
+import secrets
+import ssl
+from datetime import timedelta
+from email.message import EmailMessage
+from smtplib import SMTP, SMTP_SSL
+
 from fastapi import APIRouter, Depends, Request, Response
 
 from app.core.errors import DomainError, require
-from app.core.security import now, password_hash, verify_password
+from app.core.security import digest, now, password_hash, verify_password
 from app.repositories.store import public
-from app.schemas.requests import Login, PasswordChange, Profile, Refresh, Register
+from app.schemas.requests import (
+    Login,
+    PasswordChange,
+    PasswordRecoveryComplete,
+    PasswordRecoveryRequest,
+    Profile,
+    AvatarUpdate,
+    Refresh,
+    Register,
+)
 from app.services.auth import current_user, new_session, rotate
 from app.services.context import audit, store, throttle
 
 router = APIRouter(tags=["Authentication"])
+logger = logging.getLogger("roommate")
 DUMMY_HASH = password_hash("not-an-actual-user-password")
+
+
+def _recovery_link(settings, token: str):
+    return f"{settings.public_web_url.rstrip('/')}/reset-password#token={token}"
+
+
+def _send_recovery_email(settings, email: str, token: str):
+    link = _recovery_link(settings, token)
+    message = EmailMessage()
+    message["Subject"] = "Reset your RoomMate Ledger password"
+    message["From"] = settings.smtp_from
+    message["To"] = email
+    message.set_content(
+        "A password reset was requested for your RoomMate Ledger account.\n\n"
+        f"Open this one-time link within 30 minutes: {link}\n\n"
+        "If you did not request this, you can ignore this email."
+    )
+    context = ssl.create_default_context()
+    if settings.smtp_port == 465:
+        connection = SMTP_SSL(settings.smtp_host, settings.smtp_port, timeout=15, context=context)
+    else:
+        connection = SMTP(settings.smtp_host, settings.smtp_port, timeout=15)
+    with connection as server:
+        if settings.smtp_port != 465:
+            server.starttls(context=context)
+        if settings.smtp_username:
+            server.login(settings.smtp_username, settings.smtp_password.get_secret_value())
+        server.send_message(message)
 
 
 @router.post("/auth/register", status_code=201)
 async def register(body: Register, request: Request):
     await throttle(request, "register", limit=5, seconds=300)
-    data = body.model_dump(exclude={"password", "email"})
-    data["username"] = body.username.lower()
-    if body.email:
-        data["email"] = body.email
+    data = body.model_dump(exclude={"password"})
+    data["email"] = body.email
+    if body.username:
+        data["username"] = body.username.lower()
+    else:
+        # Email is the sign-in identity. Keep a unique, readable compatibility
+        # username for existing room/member APIs without making users invent one.
+        local_part = body.email.split("@", 1)[0].lower()
+        stem = "".join(character if character.isalnum() else "_" for character in local_part)
+        stem = stem.strip("_") or "member"
+        stem = stem[:30]
+        data["username"] = f"{stem}_{digest(body.email)[:6]}"
     user = await store(request).insert(
         "users",
         {
@@ -128,9 +182,81 @@ async def profile(body: Profile, request: Request, user=Depends(current_user)):
     return public(await store(request).update("users", {"_id": user["_id"]}, body.model_dump()))
 
 
-@router.post("/auth/forgot-password")
-@router.post("/auth/reset-password")
-async def reset_disabled():
-    raise DomainError(
-        503, "Email recovery is not configured. Contact your platform administrator.", "RECOVERY_DISABLED"
+@router.put("/users/me/avatar")
+async def update_avatar(body: AvatarUpdate, request: Request, user=Depends(current_user)):
+    changes = {"avatar_data": body.avatar_data} if body.avatar_data else {"avatar_data": None}
+    return public(await store(request).update("users", {"_id": user["_id"]}, changes))
+
+
+@router.post("/auth/forgot-password", status_code=202)
+async def forgot_password(body: PasswordRecoveryRequest, request: Request):
+    settings = request.app.state.settings
+    require(
+        settings.email_recovery_enabled,
+        "Email recovery is not configured. Contact your platform administrator.",
+        503,
+        "RECOVERY_DISABLED",
     )
+    await throttle(request, "password-recovery-ip", limit=10, seconds=3600)
+    await throttle(request, "password-recovery-email", body.email, limit=5, seconds=3600)
+    user = await store(request).db.users.find_one({"email": body.email, "status": "active"})
+    if user:
+        raw_token = secrets.token_urlsafe(40)
+        token_hash = digest(raw_token)
+        expires_at = now() + timedelta(minutes=30)
+        await store(request).db.password_resets.delete_many({"user_id": user["_id"]})
+        await store(request).db.password_resets.insert_one(
+            {
+                "_id": token_hash,
+                "token_hash": token_hash,
+                "user_id": user["_id"],
+                "created_at": now(),
+                "expires_at": expires_at,
+                "consumed_at": None,
+            }
+        )
+        try:
+            await asyncio.to_thread(_send_recovery_email, settings, body.email, raw_token)
+        except Exception as exc:
+            await store(request).db.password_resets.delete_one({"token_hash": token_hash})
+            logger.warning(
+                '{"event":"password_recovery_delivery_failed","error_type":"%s"}',
+                type(exc).__name__,
+            )
+            raise DomainError(
+                503, "Password recovery email could not be sent. Try again later.", "MAIL_UNAVAILABLE"
+            ) from None
+    return {"message": "If an active account uses that email, a reset link will arrive shortly."}
+
+
+@router.post("/auth/reset-password")
+async def reset_password(body: PasswordRecoveryComplete, request: Request):
+    await throttle(request, "password-reset", limit=10, seconds=300)
+    db = store(request).db
+    token_hash = digest(body.token)
+    record = await db.password_resets.find_one_and_update(
+        {
+            "token_hash": token_hash,
+            "consumed_at": None,
+            "expires_at": {"$gt": now()},
+        },
+        {"$set": {"consumed_at": now()}},
+    )
+    require(record, "This password reset link is invalid or has expired.", 400, "RESET_LINK_INVALID")
+    user = await db.users.find_one({"_id": record["user_id"], "status": "active"})
+    if not user:
+        await db.password_resets.delete_one({"token_hash": token_hash})
+        raise DomainError(400, "This password reset link is invalid or has expired.", "RESET_LINK_INVALID")
+    updated = await store(request).update(
+        "users",
+        {"_id": user["_id"], "auth_version": user.get("auth_version", 0)},
+        {
+            "password_hash": password_hash(body.new_password),
+            "must_change_password": False,
+            "auth_version": user.get("auth_version", 0) + 1,
+        },
+    )
+    await db.sessions.update_many({"user_id": user["_id"]}, {"$set": {"revoked": True}})
+    await db.password_resets.delete_many({"user_id": user["_id"]})
+    await audit(request, updated, "auth.password_reset", "user", user["_id"])
+    return {"message": "Password reset. Sign in with your new password."}

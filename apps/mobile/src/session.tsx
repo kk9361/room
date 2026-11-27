@@ -8,6 +8,11 @@ import {
   type ReactNode,
 } from "react";
 import { Alert } from "react-native";
+import * as SecureStore from "expo-secure-store";
+import * as Notifications from "expo-notifications";
+import Constants from "expo-constants";
+import { useRouter } from "expo-router";
+import { floatingQuickAdd } from "./quick-add";
 import {
   api,
   post,
@@ -17,8 +22,10 @@ import {
   onUnauthorized,
   type User,
   type Room,
+  type Member,
   type Page,
   type Announcement,
+  type AppNotification,
 } from "./api";
 type Session = {
   user: User | null;
@@ -36,7 +43,11 @@ type Session = {
   logout: () => Promise<void>;
 };
 const Context = createContext<Session | null>(null);
+Notifications.setNotificationHandler({
+  handleNotification: async () => ({ shouldShowBanner: true, shouldShowList: true, shouldPlaySound: true, shouldSetBadge: false }),
+});
 export function SessionProvider({ children }: { children: ReactNode }) {
+  const router = useRouter();
   const [user, setUser] = useState<User | null>(null),
     [rooms, setRooms] = useState<Room[]>([]),
     [roomId, setRoomId] = useState("");
@@ -46,6 +57,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [unreadAnnouncementIds, setUnreadAnnouncementIds] = useState<string[]>([]);
   const seenAnnouncementIds = useRef(new Map<string, Set<string>>()),
     showingAnnouncement = useRef(false);
+  const seenPaymentNotifications = useRef(new Set<string>());
+  const pushToken = useRef<string | null>(null);
+  const identity = useRef<string | null>(null);
+  identity.current = user?.id || null;
   const activeRoom = rooms.find((room) => room.id === roomId);
   const markAnnouncementRead = useCallback(async (id: string) => {
     if (!activeRoom) return;
@@ -60,15 +75,30 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     if (!user || user.must_change_password) return;
     setError("");
     const data = await api<Page<Room>>("/rooms?page_size=100");
-    setRooms(data.items);
+    if (identity.current !== user.id) return;
+    // Older hosted API builds return room membership IDs without display
+    // names. Load the authoritative member records so balances and selectors
+    // show actual names instead of incorrectly labelling everyone "Former member".
+    const enriched = await Promise.all(data.items.map(async room => {
+      try {
+        const roster = await api<{ items: Member[] }>(`/rooms/${room.id}/members`);
+        const names = new Map(roster.items.map(member => [member.user_id, member]));
+        return { ...room, members: room.members.map(member => ({ ...member, ...names.get(member.user_id) })) };
+      } catch {
+        return room;
+      }
+    }));
+    if (identity.current !== user.id) return;
+    setRooms(enriched);
     setRoomId((id) =>
-      data.items.some((r) => r.id === id) ? id : data.items[0]?.id || "",
+      enriched.some((r) => r.id === id) ? id : enriched[0]?.id || "",
     );
   }, [user]);
   useEffect(() => {
     onUnauthorized(() => {
       setUser(null);
       setRooms([]);
+      setRoomId("");
     });
     (async () => {
       try {
@@ -81,8 +111,81 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     })();
   }, []);
   useEffect(() => {
+    if (!user || user.must_change_password) return;
+    let live = true;
+    const register = async () => {
+      try {
+        await Notifications.setNotificationChannelAsync("room-updates", {
+          name: "Room updates",
+          importance: Notifications.AndroidImportance.HIGH,
+          vibrationPattern: [0, 250, 150, 250],
+          lightColor: "#7542b5",
+        });
+        let permission = await Notifications.getPermissionsAsync();
+        if (permission.status !== "granted" && permission.canAskAgain) {
+          permission = await Notifications.requestPermissionsAsync();
+        }
+        if (!live || permission.status !== "granted") return;
+        const projectId = Constants.easConfig?.projectId || Constants.expoConfig?.extra?.eas?.projectId;
+        const result = await Notifications.getExpoPushTokenAsync(projectId ? { projectId } : undefined);
+        if (!live) return;
+        pushToken.current = result.data;
+        await post("/notifications/push-token", { expo_push_token: result.data });
+      } catch {
+        // Permission or push provider trouble must never prevent access to the ledger.
+      }
+    };
+    void register();
+    return () => { live = false; };
+  }, [user?.id, user?.must_change_password]);
+  useEffect(() => {
+    const subscription = Notifications.addNotificationResponseReceivedListener((response) => {
+      const data = response.notification.request.content.data as { roomId?: string; resourceType?: string; resourceId?: string };
+      if (data.roomId) setRoomId(data.roomId);
+      if (data.resourceType === "chat_message") router.push("/chat");
+      else if (data.resourceType === "announcement") router.push("/activity");
+      else if (data.resourceType === "payment_request") router.push(data.roomId ? { pathname: "/request-details", params: { roomId: data.roomId, requestId: data.resourceId } } : "/incoming-requests");
+      else if (data.resourceType === "payment_attempt") router.push({ pathname: "/payment-verification", params: { roomId: data.roomId, attemptId: data.resourceId } });
+      else if (data.roomId) router.push("/activity");
+    });
+    return () => subscription.remove();
+  }, [router]);
+  useEffect(() => {
     refresh().catch((e) => setError(e.message));
   }, [refresh]);
+  useEffect(() => {
+    if (!user || user.must_change_password || !activeRoom) return;
+    let live = true, pending = false;
+    const poll = async () => {
+      if (pending) return;
+      pending = true;
+      try {
+        const data = await api<Page<AppNotification>>(`/notifications?room_id=${activeRoom.id}&unread=true`);
+        if (!live || showingAnnouncement.current) return;
+        const next = data.items.find(item => !seenPaymentNotifications.current.has(item.id));
+        if (next) {
+          seenPaymentNotifications.current.add(next.id); showingAnnouncement.current = true;
+          Alert.alert("Payment update", next.message, [
+            { text: "Later", style: "cancel", onPress: () => { showingAnnouncement.current = false; } },
+            { text: next.resource_type === "payment_request" ? "View request" : next.resource_type === "chat_message" ? "Open chat" : next.resource_type === "announcement" ? "View activity" : "View payment", onPress: () => {
+              showingAnnouncement.current = false;
+              if (!live) return;
+              void post(`/notifications/${next.id}/read`, {}).catch(error => setError(error.message));
+              if (next.resource_type === "payment_request") router.push({ pathname: "/request-details", params: { roomId: next.room_id, requestId: next.resource_id } });
+              else if (next.resource_type === "chat_message") router.push("/chat");
+              else if (next.resource_type === "announcement") router.push("/activity");
+              else if (next.resource_type === "payment_attempt") router.push({ pathname: "/payment-verification", params: { roomId: next.room_id, attemptId: next.resource_id } });
+              else if (next.resource_type === "settlement") router.push({ pathname: "/payment-verification", params: { roomId: next.room_id, settlementId: next.resource_id } });
+              else router.push("/incoming-requests");
+            } },
+          ], { cancelable: true, onDismiss: () => { showingAnnouncement.current = false; } });
+        }
+      } catch { /* Retry on the next poll; never block the ledger. */ }
+      finally { pending = false; }
+    };
+    void poll(); const timer = setInterval(() => void poll(), 10000);
+    return () => { live = false; clearInterval(timer); };
+  }, [user?.id, user?.must_change_password, activeRoom?.id]);
   useEffect(() => {
     setUnreadAnnouncementCount(0);
     setUnreadAnnouncementIds([]);
@@ -172,6 +275,15 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         },
         logout: async () => {
           try {
+            await floatingQuickAdd.stop().catch(() => false);
+            await SecureStore.deleteItemAsync("roommate-quick-add-enabled").catch(() => undefined);
+            if (pushToken.current) {
+              await api("/notifications/push-token", {
+                method: "DELETE",
+                body: JSON.stringify({ expo_push_token: pushToken.current }),
+              }).catch(() => undefined);
+              pushToken.current = null;
+            }
             await signOut();
           } finally {
             setUser(null);

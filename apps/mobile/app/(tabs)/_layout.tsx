@@ -1,4 +1,4 @@
-import { Tabs, Redirect } from "expo-router";
+import { Tabs } from "expo-router";
 import {
   ChartNoAxesCombined,
   House,
@@ -31,7 +31,7 @@ function NavigationIcon({
 export default function TabLayout() {
   const { user, unreadAnnouncementCount } = useSession();
   const insets = useSafeAreaInsets();
-  if (!user || user.must_change_password) return <Redirect href="/" />;
+  if (!user || user.must_change_password) return null;
 
   return (
     <Tabs
@@ -76,6 +76,10 @@ export default function TabLayout() {
         }}
       />
       <Tabs.Screen name="settle" options={{ href: null }} />
+      <Tabs.Screen name="statement" options={{ href: null }} />
+      <Tabs.Screen name="outstanding" options={{ href: null }} />
+      <Tabs.Screen name="activity" options={{ href: null }} />
+      <Tabs.Screen name="planning" options={{ href: null }} />
       <Tabs.Screen
         name="add"
         options={{

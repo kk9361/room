@@ -110,3 +110,34 @@ def suggestions(items):
         i += debtors[i][1] == 0
         j += creditors[j][1] == 0
     return result
+
+
+def member_debts(expenses, settlements):
+    """Return outstanding debts tied to the member who originally paid each expense.
+
+    Unlike ``suggestions``, this does not re-route one member's payment through an
+    unrelated creditor. A confirmed settlement only reduces its recorded pair.
+    """
+    debts = {}
+    for expense in expenses:
+        if expense.get("status") != "posted":
+            continue
+        creditor = expense["paid_by"]
+        for share in expense["splits"]:
+            debtor = share["user_id"]
+            if debtor == creditor:
+                continue
+            pair = (debtor, creditor)
+            debts[pair] = debts.get(pair, 0) + share["share_paise"]
+
+    for settlement in settlements:
+        if settlement.get("status") != "completed":
+            continue
+        pair = (settlement["from_user_id"], settlement["to_user_id"])
+        debts[pair] = max(0, debts.get(pair, 0) - settlement["amount_paise"])
+
+    return [
+        {"from_user_id": debtor, "to_user_id": creditor, "amount_paise": amount}
+        for (debtor, creditor), amount in sorted(debts.items())
+        if amount > 0
+    ]

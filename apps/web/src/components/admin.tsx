@@ -1,5 +1,6 @@
 "use client";
 import { useState, useEffect, useCallback, type FormEvent } from "react";
+import { Eye, EyeOff } from "lucide-react";
 import { api, patch, post, setToken } from "@/lib/api";
 import type { Page, Room, User } from "@/lib/types";
 import { FormError, Spinner, Modal, Field } from "./ui";
@@ -31,6 +32,7 @@ export function Admin({
     [error, setError] = useState("");
   const [clearOpen, setClearOpen] = useState(false),
     [clearPassword, setClearPassword] = useState(""),
+    [clearPasswordVisible, setClearPasswordVisible] = useState(false),
     [clearPhrase, setClearPhrase] = useState(""),
     [clearBusy, setClearBusy] = useState(false),
     [clearError, setClearError] = useState("");
@@ -38,6 +40,7 @@ export function Admin({
     if (clearBusy) return;
     setClearOpen(false);
     setClearPassword("");
+    setClearPasswordVisible(false);
     setClearPhrase("");
     setClearError("");
   }, [clearBusy]);
@@ -271,6 +274,7 @@ export function Admin({
                 );
                 setClearOpen(false);
                 setClearPassword("");
+                setClearPasswordVisible(false);
                 setClearPhrase("");
                 setToken(null);
                 window.alert(
@@ -299,15 +303,22 @@ export function Admin({
                 again. Backups stored outside this database are not deleted.
               </p>
             </div>
-            <Field label="Your administrator password">
+            <div className="field">
+              <label htmlFor="clear-admin-password">Your administrator password</label>
+              <div className="password-wrap">
               <input
-                type="password"
+                id="clear-admin-password"
+                type={clearPasswordVisible ? "text" : "password"}
                 autoComplete="current-password"
                 required
                 value={clearPassword}
                 onChange={(event) => setClearPassword(event.target.value)}
               />
-            </Field>
+                <button type="button" className="password-toggle" aria-label={clearPasswordVisible ? "Hide password" : "Show password"} onClick={() => setClearPasswordVisible((value) => !value)}>
+                  {clearPasswordVisible ? <EyeOff size={18} /> : <Eye size={18} />}
+                </button>
+              </div>
+            </div>
             <Field label="Type CLEAR ALL DATA to confirm">
               <input
                 autoComplete="off"

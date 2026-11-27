@@ -1,8 +1,9 @@
 import random
 
 import pytest
+
 from app.core.errors import DomainError
-from app.services.finance import balances, split_expense, suggestions
+from app.services.finance import balances, member_debts, split_expense, suggestions
 
 
 def test_equal_deterministic_remainder():
@@ -69,6 +70,28 @@ def test_balances_and_suggestions():
         for x in balances(members, [expense], [{**x, "status": "completed"} for x in transfers])
     )
     assert balances(members, [{**expense, "status": "reversed"}], [])[0]["net_paise"] == 0
+
+
+def test_member_debts_remain_matched_to_the_original_expense_payer():
+    expense = {
+        "paid_by": "a",
+        "total_paise": 9000,
+        "status": "posted",
+        "splits": split_expense(9000, list("abc"), "equal"),
+    }
+    initial = member_debts([expense], [])
+    assert initial == [
+        {"from_user_id": "b", "to_user_id": "a", "amount_paise": 3000},
+        {"from_user_id": "c", "to_user_id": "a", "amount_paise": 3000},
+    ]
+    after_b_pays_a = member_debts(
+        [expense],
+        [{"from_user_id": "b", "to_user_id": "a", "amount_paise": 1200, "status": "completed"}],
+    )
+    assert after_b_pays_a == [
+        {"from_user_id": "b", "to_user_id": "a", "amount_paise": 1800},
+        {"from_user_id": "c", "to_user_id": "a", "amount_paise": 3000},
+    ]
 
 
 @pytest.mark.parametrize("amount", [0, -1, 1.5, True, 10_000_000_001])

@@ -32,11 +32,41 @@ module.exports = (config, { allowHttp = false } = {}) => {
     },
   ]);
   return withAndroidManifest(config, (result) => {
+    const manifest = result.modResults.manifest;
+    const permissions = manifest["uses-permission"] || (manifest["uses-permission"] = []);
+    for (const name of [
+      "android.permission.SYSTEM_ALERT_WINDOW",
+      "android.permission.FOREGROUND_SERVICE",
+      "android.permission.FOREGROUND_SERVICE_SPECIAL_USE",
+      "android.permission.POST_NOTIFICATIONS",
+    ]) {
+      if (!permissions.some((permission) => permission.$?.["android:name"] === name)) {
+        permissions.push({ $: { "android:name": name } });
+      }
+    }
     const app = result.modResults.manifest.application?.[0];
     if (app) {
       app.$["android:usesCleartextTraffic"] = String(allowHttp);
       app.$["android:icon"] = "@drawable/ledger_launcher";
       app.$["android:roundIcon"] = "@drawable/ledger_launcher";
+      const services = app.service || (app.service = []);
+      if (!services.some((service) => service.$?.["android:name"] === "com.roommate.ledger.quickadd.QuickAddBubbleService")) {
+        services.push({
+          $: {
+            "android:name": "com.roommate.ledger.quickadd.QuickAddBubbleService",
+            "android:exported": "false",
+            "android:enabled": "true",
+            "android:stopWithTask": "false",
+            "android:foregroundServiceType": "specialUse",
+          },
+          property: [{
+            $: {
+              "android:name": "android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE",
+              "android:value": "User-enabled floating Quick Add expense shortcut",
+            },
+          }],
+        });
+      }
     }
     return result;
   });

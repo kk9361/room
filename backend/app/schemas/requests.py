@@ -1,3 +1,4 @@
+import re
 from datetime import date
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -7,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_vali
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 Identifier = Annotated[str, StringConstraints(min_length=1, max_length=64)]
 Money = Annotated[int, Field(strict=True, gt=0, le=10_000_000_000)]
-Password = Annotated[str, StringConstraints(min_length=12, max_length=128)]
+Password = Annotated[str, StringConstraints(min_length=6, max_length=128)]
 
 
 class RequestModel(BaseModel):
@@ -22,19 +23,35 @@ class Login(RequestModel):
 
 
 class Register(RequestModel):
-    username: Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9_]{3,40}$")]
-    email: str | None = Field(default=None, max_length=254)
+    username: Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9_]{3,40}$")] | None = None
+    email: str = Field(max_length=254)
     display_name: Text
     password: Password
 
     @field_validator("email")
     @classmethod
     def email_valid(cls, value):
-        if value is None or value == "":
-            return None
-        if "@" not in value or "." not in value.rsplit("@", 1)[-1]:
+        value = value.strip().lower()
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", value):
             raise ValueError("Enter a valid email address")
-        return value.strip().lower()
+        return value
+
+
+class PasswordRecoveryRequest(RequestModel):
+    email: str = Field(max_length=254)
+
+    @field_validator("email")
+    @classmethod
+    def email_valid(cls, value):
+        value = value.strip().lower()
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", value):
+            raise ValueError("Enter a valid email address")
+        return value
+
+
+class PasswordRecoveryComplete(RequestModel):
+    token: Annotated[str, StringConstraints(min_length=20, max_length=200)]
+    new_password: Password
 
 
 class Refresh(RequestModel):
@@ -50,6 +67,21 @@ class PasswordChange(RequestModel):
 
 class Profile(RequestModel):
     display_name: Text
+
+
+class AvatarUpdate(RequestModel):
+    avatar_data: Annotated[str, StringConstraints(min_length=30, max_length=48_000)] | None
+
+    @field_validator("avatar_data")
+    @classmethod
+    def avatar_is_small_jpeg(cls, value):
+        if value is not None and not re.fullmatch(r"data:image/jpeg;base64,[A-Za-z0-9+/]+=*", value):
+            raise ValueError("Profile photos must be JPEG images under 36 KB")
+        return value
+
+
+class ChatMessageCreate(RequestModel):
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
 
 
 class RoomCreate(RequestModel):
@@ -135,6 +167,7 @@ class PersonalExpense(RequestModel):
     category_id: Identifier | None = None
     amount_paise: Money
     notes: str = Field(default="", max_length=2000)
+    payment_method: Literal["cash", "upi", "debit_card", "credit_card", "bank", "other"] = "other"
 
 
 class PersonalPatch(RequestModel):
@@ -143,6 +176,23 @@ class PersonalPatch(RequestModel):
     category_id: Identifier | None = None
     amount_paise: Money | None = None
     notes: str | None = Field(default=None, max_length=2000)
+    payment_method: Literal["cash", "upi", "debit_card", "credit_card", "bank", "other"] | None = None
+
+
+class CategoryLimit(RequestModel):
+    category_id: Identifier
+    limit_paise: Money
+
+
+class BudgetPlan(RequestModel):
+    limit_paise: Money
+    category_limits: list[CategoryLimit] = Field(default_factory=list, max_length=100)
+
+
+class SavingsGoal(RequestModel):
+    name: Text
+    target_paise: Money
+    saved_paise: int = Field(default=0, strict=True, ge=0, le=10_000_000_000)
 
 
 class Settlement(RequestModel):
@@ -151,6 +201,38 @@ class Settlement(RequestModel):
     amount_paise: Money
     payment_method: Literal["upi", "cash", "bank", "other"] = "upi"
     note: str = Field(default="", max_length=500)
+    payment_request_id: Identifier | None = None
+    payment_attempt_id: Identifier | None = None
+    utr: Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^[A-Za-z0-9]{6,40}$")] | None = (
+        None
+    )
+
+
+class UpiProfile(RequestModel):
+    upi_id: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True, to_lower=True, pattern=r"^[a-zA-Z0-9._-]{2,100}@[a-zA-Z0-9.-]{2,64}$"
+        ),
+    ]
+    account_name: Text
+    confirmation: Literal["I CONFIRM THIS IS MY UPI ID"]
+
+
+class PaymentAttemptCreate(RequestModel):
+    to_user_id: Identifier
+    amount_paise: Money
+    payment_request_id: Identifier | None = None
+
+
+class ReversalDecision(RequestModel):
+    reversal_id: Identifier
+
+
+class PaymentRequestCreate(RequestModel):
+    payer_id: Identifier
+    amount_paise: Money
+    message: str = Field(default="", max_length=500)
 
 
 class Announcement(RequestModel):
@@ -176,4 +258,4 @@ class AccountStatus(RequestModel):
 
 class ClearApplicationData(RequestModel):
     confirmation: Literal["CLEAR ALL DATA"]
-    current_password: Annotated[str, StringConstraints(min_length=12, max_length=128)]
+    current_password: Annotated[str, StringConstraints(min_length=1, max_length=128)]

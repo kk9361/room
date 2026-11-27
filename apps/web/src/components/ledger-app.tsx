@@ -27,6 +27,7 @@ import {
   RefreshCw,
   MoreHorizontal,
   CalendarDays,
+  CreditCard,
 } from "lucide-react";
 import {
   api,
@@ -51,16 +52,25 @@ import type {
   Page,
 } from "@/lib/types";
 import { Auth } from "./auth";
+import { PasswordReset } from "./password-reset";
 import { Modal, Empty, FormError, Spinner } from "./ui";
 import { ExpenseForm, PasswordForm, SimpleForm, SettlementForm } from "./forms";
 import { Reports } from "./reports";
 import { Admin } from "./admin";
+import { MemberStatement, PaymentsCenter } from "./payments";
+import { FinancialOverview } from "./financial-overview";
+import { ExpenseDetail } from "./expense-detail";
+import { ActivityCentre, PaymentNotifications } from "./activity";
+import { PlanningCentre } from "./planning";
 
 const nav = [
   { name: "Overview", path: "/dashboard", icon: LayoutDashboard },
   { name: "Shared expenses", path: "/expenses", icon: ReceiptText },
   { name: "Balances & settle up", path: "/balances", icon: ArrowLeftRight },
+  { name: "Payments", path: "/payments", icon: CreditCard },
+  { name: "Activity", path: "/activity", icon: ReceiptText },
   { name: "My personal expenses", path: "/personal/expenses", icon: Wallet },
+  { name: "Budgets & savings", path: "/budgets", icon: Wallet },
   { name: "Reports", path: "/reports", icon: PieChart },
   { name: "Announcements", path: "/announcements", icon: Bell },
   { name: "Rooms & members", path: "/rooms", icon: Users },
@@ -131,6 +141,7 @@ export function LedgerApp() {
     loadedNotificationRooms = useRef(new Set<string>());
   const [dialog, setDialog] = useState<Dialog>(null),
     [sideOpen, setSideOpen] = useState(false),
+    [statementMemberId, setStatementMemberId] = useState(""),
     [loading, setLoading] = useState(false),
     [error, setError] = useState(""),
     [notice, setNotice] = useState("");
@@ -139,8 +150,11 @@ export function LedgerApp() {
     [dateFrom, setDateFrom] = useState(""),
     [dateTo, setDateTo] = useState(""),
     [categoryFilter, setCategoryFilter] = useState("");
+  const [paidByFilter, setPaidByFilter] = useState(""), [memberFilter, setMemberFilter] = useState(""), [statusFilter, setStatusFilter] = useState("");
   const [reload, setReload] = useState(0),
     [inviteToken, setInviteToken] = useState("");
+  const [loadedContext, setLoadedContext] = useState("");
+  const financialContext = user ? `${user.id}:${roomId}` : "";
   const room = rooms.find((r) => r.id === roomId);
   const membership = room?.members.find(
     (m) => m.user_id === user?.id && m.status === "active",
@@ -185,6 +199,8 @@ export function LedgerApp() {
     setDateFrom("");
     setDateTo("");
     setCategoryFilter("");
+    setPaidByFilter(""); setMemberFilter(""); setStatusFilter("");
+    setDialog(null); setStatementMemberId("");
     setSideOpen(false);
   }, [section, roomId]);
   useEffect(() => {
@@ -222,6 +238,11 @@ export function LedgerApp() {
     if (dateFrom) query.set("from", dateFrom);
     if (dateTo) query.set("to", dateTo);
     if (categoryFilter) query.set("category_id", categoryFilter);
+    if (section === "/expenses") {
+      if (paidByFilter) query.set("paid_by", paidByFilter);
+      if (memberFilter) query.set("member_id", memberFilter);
+      if (statusFilter) query.set("status", statusFilter);
+    }
     const root = `/rooms/${roomId}`,
       month = today(room?.timezone).slice(0, 7).split("-");
     const personalQuery =
@@ -229,10 +250,12 @@ export function LedgerApp() {
         ? query
         : new URLSearchParams({ page_size: "20" });
     async function load() {
-      const [privateExpenses, privateCategories, shared] = await Promise.all([
-        api<Page<Expense>>(`/personal/expenses?${personalQuery}`),
-        api<Page<Category>>("/personal/categories"),
-        roomId ? Promise.all([
+      const [personal, shared] = await Promise.all([
+        Promise.allSettled([
+          api<Page<Expense>>(`/personal/expenses?${personalQuery}`),
+          api<Page<Category>>("/personal/categories"),
+        ]),
+        roomId ? Promise.allSettled([
           api<{ items: Member[] }>(root + "/members"),
           api<Page<Category>>(root + "/categories"),
           api<Page<Expense>>(`${root}/expenses?${section === "/expenses" ? query : "page_size=20"}`),
@@ -244,17 +267,23 @@ export function LedgerApp() {
         ]) : null,
       ]);
       if (!live) return;
-      setPersonal(privateExpenses);
-      setPersonalCategories(privateCategories.items);
+
+      const failures: string[] = [];
+      const accept = <T,>(result: PromiseSettledResult<T>, apply: (value: T) => void) => {
+        if (result.status === "fulfilled") apply(result.value);
+        else failures.push(result.reason instanceof Error ? result.reason.message : "A request failed.");
+      };
+      accept(personal[0], setPersonal);
+      accept(personal[1], (result) => setPersonalCategories(result.items));
       if (shared) {
-        setMembers(shared[0].items);
-        setCategories(shared[1].items);
-        setExpenses(shared[2]);
-        setBalances(shared[3].items);
-        setSuggestions(shared[4].items);
-        setSettlements(shared[5]);
-        setAnnouncements(shared[6]);
-        setMonthly(shared[7]);
+        accept(shared[0], (result) => setMembers(result.items));
+        accept(shared[1], (result) => setCategories(result.items));
+        accept(shared[2], setExpenses);
+        accept(shared[3], (result) => setBalances(result.items));
+        accept(shared[4], (result) => setSuggestions(result.items));
+        accept(shared[5], setSettlements);
+        accept(shared[6], setAnnouncements);
+        accept(shared[7], setMonthly);
       } else {
         setMembers([]);
         setCategories([]);
@@ -262,6 +291,8 @@ export function LedgerApp() {
         setBalances([]);
         setMonthly(null);
       }
+      if (failures.length) setError(failures[0]);
+      else setLoadedContext(financialContext);
     }
     load().catch((e: Error) => live && setError(e.message)).finally(() => live && setLoading(false));
     return () => {
@@ -276,6 +307,7 @@ export function LedgerApp() {
     dateFrom,
     dateTo,
     categoryFilter,
+    paidByFilter, memberFilter, statusFilter,
     reload,
     section,
   ]);
@@ -363,6 +395,7 @@ export function LedgerApp() {
   const personalView = section === "/personal/expenses";
   const expenseModal = () =>
     setDialog({ kind: personalView ? "personal" : "expense" });
+  if (path === "/reset-password") return <PasswordReset />;
   if (!user)
     return (
       <Auth
@@ -773,6 +806,8 @@ export function LedgerApp() {
                     ? "Your spending, your business. Visible only to you."
                     : section === "/balances"
                       ? "Know where you stand. Settle up when you’re ready."
+                        : section === "/payments"
+                          ? "Track requests, record payments and confirm each transfer."
                       : section === "/expenses"
                         ? "Everything you’ve shared, in one place."
                         : section === "/rooms"
@@ -824,7 +859,7 @@ export function LedgerApp() {
               {section === "/announcements" && (
                 <button
                   className="button primary"
-                  disabled={archived}
+                  disabled={archived || !room}
                   onClick={() => setDialog({ kind: "announcement" })}
                 >
                   <Plus size={17} />
@@ -862,6 +897,10 @@ export function LedgerApp() {
               This room is archived. Its history is available for reference.
             </div>
           )}
+          {loadedContext !== financialContext && !error && <Spinner />}
+          {loadedContext === financialContext && <>
+          <PaymentNotifications room={room} userId={user.id} />
+          {section === "/activity" && <ActivityCentre room={room} openExpense={(expense, personal) => setDialog({ kind: personal ? "personalDetail" : "detail", expense })} />}
           {section === "/dashboard" &&
             (!room ? (
               noRoom
@@ -911,8 +950,10 @@ export function LedgerApp() {
                         : "All settled up. Looking good!"
                     }
                     highlight
+                    onClick={() => setStatementMemberId(user.id)}
                   />
                 </div>
+                <FinancialOverview room={room} user={user} members={members} version={reload} openMember={setStatementMemberId} />
                 <section className="panel category-panel">
                   <div className="panel-head">
                     <div>
@@ -1106,6 +1147,11 @@ export function LedgerApp() {
                 noRoom
               ) : (
                 <>
+                  {!personalView && <div className="report-filters">
+                    <label>Paid by<select id="expense-paid-by" aria-label="Paid by" value={paidByFilter} onChange={e => { setPaidByFilter(e.target.value); setPage(1); }}><option value="">All payers</option>{members.map(m => <option key={m.user_id} value={m.user_id}>{m.display_name}</option>)}</select></label>
+                    <label>Member share<select id="expense-member-share" aria-label="Member share" value={memberFilter} onChange={e => { setMemberFilter(e.target.value); setPage(1); }}><option value="">All members</option>{members.map(m => <option key={m.user_id} value={m.user_id}>{m.display_name}</option>)}</select></label>
+                    <label>Expense status<select id="expense-status" aria-label="Expense status" value={statusFilter} onChange={e => { setStatusFilter(e.target.value); setPage(1); }}><option value="">All statuses</option><option value="posted">Posted</option><option value="reversed">Reversed</option></select></label>
+                  </div>}
                   <div className="toolbar">
                     <div className="search-box">
                       <Search size={17} />
@@ -1221,6 +1267,13 @@ export function LedgerApp() {
                         Paid {money(b.paid_paise)} · Share{" "}
                         {money(b.share_paise)}
                       </small>
+                      <button
+                        className="text-button"
+                        type="button"
+                        onClick={() => setStatementMemberId(b.user_id)}
+                      >
+                        View statement
+                      </button>
                     </div>
                   ))}
                 </div>
@@ -1357,14 +1410,37 @@ export function LedgerApp() {
                 {pagination(settlements.total)}
               </>
             ))}
+          {statementMemberId && room && (
+            <MemberStatement
+              room={room}
+              memberId={statementMemberId}
+              memberName={person(statementMemberId)}
+              members={members}
+              close={() => setStatementMemberId("")}
+              openPayments={() => {
+                setStatementMemberId("");
+                router.push("/payments");
+              }}
+            />
+          )}
+          {section === "/payments" && (
+            <PaymentsCenter
+              room={room || null}
+              members={members}
+              user={user}
+              disabled={!room || archived}
+              changed={() => setReload((value) => value + 1)}
+            />
+          )}
           {section === "/reports" && (
             <Reports
               room={room}
-              categories={[...categories, ...personalCategories]}
+              categories={categories}
               members={members}
               notify={notify}
             />
           )}
+          {section === "/budgets" && <PlanningCentre key={room?.id || "private"} room={room} isAdmin={isAdmin} />}
           {section === "/announcements" &&
             (!room ? (
               noRoom
@@ -1522,7 +1598,7 @@ export function LedgerApp() {
             <div className="two-columns">
               <section className="panel settings-panel">
                 <h3>Your profile</h3>
-                <p className="muted">Signed in as @{user.username}</p>
+                <p className="muted">Signed in as {user.email || `@${user.username}`}</p>
                 <SimpleForm
                   fields={[
                     {
@@ -1666,6 +1742,7 @@ export function LedgerApp() {
                 detail="This area is available to platform administrators."
               />
             ))}
+          </>}
           <footer className="page-footer">
             <span>
               <House size={13} /> RoomMate Ledger
@@ -1788,7 +1865,7 @@ export function LedgerApp() {
                 fields={[
                   {
                     key: "email_or_username",
-                    label: "Their username or email",
+                    label: "Roommate email address or username",
                   },
                 ]}
                 submitLabel="Create invitation"
@@ -1834,6 +1911,7 @@ export function LedgerApp() {
           {(dialog.kind === "detail" || dialog.kind === "personalDetail") &&
             dialog.expense && (
               <div className="form-stack">
+                {dialog.kind === "detail" && room ? <ExpenseDetail roomId={room.id} expenseId={dialog.expense.id} /> : <>
                 <div className="detail-total">
                   {money(
                     dialog.kind === "personalDetail"
@@ -1845,6 +1923,7 @@ export function LedgerApp() {
                 <p className="muted">
                   {dialog.expense.expense_date} · {dialog.expense.status}
                 </p>
+                </>}
                 {dialog.kind === "detail" &&
                   dialog.expense.splits.map((s) => (
                     <div className="list-line" key={s.user_id}>
@@ -2039,12 +2118,14 @@ function Stat({
   detail,
   icon,
   highlight = false,
+  onClick,
 }: {
   title: string;
   amount: number;
   detail: string;
   icon: ReactNode;
   highlight?: boolean;
+  onClick?: () => void;
 }) {
   return (
     <div className={`stat-card ${highlight ? "highlight" : ""}`}>
@@ -2052,7 +2133,7 @@ function Stat({
         <span>{title}</span>
         <span className="stat-icon">{icon}</span>
       </div>
-      <strong>{money(amount)}</strong>
+      {onClick ? <button className="text-button" aria-label={`${title}: ${money(amount)}. View breakdown`} onClick={onClick}><strong>{money(amount)}</strong></button> : <strong>{money(amount)}</strong>}
       <small>{detail}</small>
     </div>
   );

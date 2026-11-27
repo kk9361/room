@@ -28,4 +28,16 @@ services:
       - key: COOKIE_SAMESITE
         value: none
       - key: CORS_ORIGINS
-        value: https://room-six-murex.vercel.app
+        value: https://room-six-murex.vercel.app,https://room-room-810f.vercel.app
+      - key: PUBLIC_WEB_URL
+        value: https://room-room-810f.vercel.app
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        value: "587"
+      - key: SMTP_USERNAME
+        sync: false
+      - key: SMTP_PASSWORD
+        sync: false
+      - key: SMTP_FROM
+        sync: false

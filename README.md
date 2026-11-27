@@ -1,5 +1,7 @@
 # RoomMate Ledger
 
+Latest financial upgrade and release checks: [16 November implementation report](docs/financial-upgrade-2026-11-16.md). Includes member statements, real analytics, UPI handoff with recipient confirmation, budgets and private savings goals; see the report for deployment and verification limits.
+
 A working household expense ledger built from the supplied architecture pack. The original ZIP contained specifications only; those files are preserved under `specification/`.
 
 The app includes FastAPI + async PyMongo, Next.js + TypeScript + Tailwind, and Expo Router for Android. Accounts, rooms, invitations, categories, equal/exact/percentage splits, reversals, balances, confirmed settlements, private personal expenses, reports, CSV exports, room announcements with member posting and unread notifications, platform administration, and audit logs are implemented.
@@ -57,6 +59,8 @@ npm --prefix apps/web run dev
 
 API documentation: **http://127.0.0.1:8000/docs**. Liveness: `/api/v1/health`. Readiness: `/api/v1/health/ready`; it returns 503 if database initialization or connectivity fails. Restart the API after changing configuration.
 
+New accounts use email as their required sign-in address. Roommates can share the same display name, and internal usernames are generated automatically. Password fields include show/hide controls. Password recovery sends one-time email links when SMTP is configured on the backend.
+
 ## Financial and security rules
 
 - INR amounts are strict integer paise. Shared expenses and all their splits are saved in **one atomic MongoDB document**, so transactions are not needed for financial posting. There is no separate split collection that could be partially written.
@@ -66,7 +70,7 @@ API documentation: **http://127.0.0.1:8000/docs**. Liveness: `/api/v1/health`. R
 - Financial creates require `Idempotency-Key`. Replaying the same payload returns the original; reusing a key for a changed payload returns 409. Confirmation and reversal transitions also safely handle repeated requests.
 - Passwords use Argon2id. JWT access tokens expire in 15 minutes. Web refresh credentials use HttpOnly SameSite cookies; Android uses SecureStore. Refresh reuse revokes the session family. Password changes revoke previous sessions. The bootstrap admin must replace the temporary password.
 - Platform admins can clear all application records after re-entering their password and typing `CLEAR ALL DATA`. This also deletes the current admin, every session, and the audit history. Restart the API afterward to bootstrap a new admin from `.env`; the configured bootstrap credentials must be available. External backups are not affected.
-- Room administrators cannot read another user's personal spending. Platform admin lists and audit logs do not expose personal purchase amounts/descriptions. Email password recovery is explicitly disabled until an email delivery service is implemented.
+- Room administrators cannot read another user's personal spending. Platform admin lists and audit logs do not expose personal purchase amounts/descriptions. Password reset emails use one-time 30-minute links; configure `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, and `SMTP_FROM` on the backend host. Keep those values out of Vercel and Expo public variables. Recovery stays disabled until SMTP is configured.
 - Room membership and invitation acceptance use optimistic concurrency on one room document, protecting the final administrator and one-time invitation use. Rooms are capped at 100 membership entries. Lists are paginated, usually 20 per page with a maximum of 100.
 - Room-scoped dates are stored as ISO local calendar dates; settlement timestamps are UTC. Monthly settlement reports use the configured room timezone's UTC boundaries.
 
@@ -78,22 +82,31 @@ Copy-Item .env.example .env.local
 npm start
 ```
 
-Android emulator API: `http://10.0.2.2:8000/api/v1`. This address connects to FastAPI on the computer; FastAPI saves data in Atlas. For a physical phone, use a hosted HTTPS backend. Never put database credentials in mobile or web configuration.
+The Android app defaults to the verified hosted API, `https://roommate-ledger-api.onrender.com/api/v1`, and uses the same Atlas accounts and ledger as the website. A phone APK must contain that reachable HTTPS address at build time. The old preview used `http://10.0.2.2:8000/api/v1`, which is only an emulator route to the computer. Never put database credentials in mobile or web configuration.
 
 Type checking and Android JavaScript bundling:
 
 ```powershell
 npm run typecheck
+npm test
 npm run export:android
 ```
 
-To build a standalone preview APK locally, set `JAVA_HOME` and `ANDROID_HOME`, then run from the repository root:
+To build a standalone APK for the hosted backend, use Node 22.13+, Android Studio's bundled JDK and the Android SDK. Run from the repository root:
 
 ```powershell
-powershell -File scripts/build-android.ps1 -ApiUrl http://10.0.2.2:8000/api/v1
+$env:JAVA_HOME = 'C:\Program Files\Android\Android Studio\jbr'
+$env:ANDROID_HOME = Join-Path $env:LOCALAPPDATA 'Android\Sdk'
+.\scripts\build-android.ps1 -ApiUrl https://roommate-ledger-api.onrender.com/api/v1
 ```
 
-The script regenerates the native project and copies the APK to `artifacts/RoomMate-Ledger-preview.apk`. This preview uses the generated development signing key; use your own signing identity for distribution. EAS `preview` and `production` profiles are included. EAS requires your Expo account/project. Set a real HTTPS `EXPO_PUBLIC_API_URL` for production; a guard rejects the placeholder hostname. Development cleartext networking is enabled only when explicitly targeting an HTTP API; production builds disable it.
+The script checks hosted database readiness, uses the bundled Node toolchain when available, syncs native configuration without clearing the existing native build, then writes `artifacts/RoomMate-Ledger.apk` and its SHA-256 sidecar. The current APK is version 1.0.2, Android version code 3. It uses the development signing key; use your release identity for Play Store distribution. Both EAS profiles use the hosted API. EAS still requires your Expo account/project. Guards reject placeholder URLs, credentials in public URLs and invalid endpoint paths. Cleartext networking is enabled only for an explicitly configured HTTP development API.
+
+Installing the new APK is required to change the installed app's backend address. Editing Vercel variables or pushing Git alone does not replace an APK already installed on a phone. Sign in with the same application account as the website. Ledger records remain in Atlas; only the refresh credential is kept in encrypted Android storage. Login/refresh allow up to 90 seconds for a free Render instance to wake; financial writes are never retried automatically after an uncertain network failure.
+
+The mobile integration test requires a fresh disposable backend started with `scripts/qa.mjs --skip-backend --serve-native`, on an unused `QA_API_PORT`. Set `MOBILE_QA_API_URL` to that loopback API's `/api/v1` base, then run `npm run test:integration` in `apps/mobile`. It refuses non-loopback targets and databases outside the `test_`/`qa_` naming rules. Stop that QA runner when finished. No real Atlas records are used by the tests.
+
+See [Android release verification](docs/android-release.md) for the current APK, installation steps, changed files, tested feature flows and device-testing limits.
 
 ## Verification
 
@@ -115,7 +128,7 @@ The QA runner creates temporary MongoDB databases, runs backend tests, starts th
 
 Tests cover money conservation, rounding, bad amounts, payer outside split participants, role boundaries, invitation recipient/expiry/reuse, final admin protection, refresh rotation/reuse/logout, forced password change, concurrent idempotency, private CRUD/reports, settlement transitions, reversal, Kolkata reporting boundaries, exports, audit privacy, rate limiting, and backup restoration. Browser tests exercise the actual forms and desktop/tablet/mobile layouts.
 
-See [the verification report](docs/verification.md) for actual results and external release blockers. No hosted deployment or physical device installation is implied by a successful local build.
+See [the verification report](docs/verification.md) for actual results and external release blockers. The [Request-to-Pay workflow guide](docs/request-to-pay.md) describes the eight Android screens, exact settlement matching, recipient confirmation, two-party reversals and current verification evidence. No hosted deployment or physical device installation is implied by a successful local build.
 
 ## Operations
 
@@ -131,7 +144,7 @@ Restore accepts only a brand-new database whose name starts with `roommate_resto
 
 Dockerfiles and `infra/compose.yaml` are provided for container hosting. Docker was not available for local validation. Production needs HTTPS termination, `APP_ENV=production`, `COOKIE_SECURE=true`, a strong private JWT key, a CORS origin allowlist, least-privilege Atlas access, a backup schedule, and a real Android API URL. Keep web and API on the same origin through the Next.js proxy. The API proxy URL is chosen at web build time.
 
-For the Vercel frontend and the Render FastAPI service, see the [production login and deployment guide](docs/production-login.md). The supplied Render dashboard identifies `https://roommate-ledger-api.onrender.com`; its latest deployment shown failed database readiness. The guide covers the current failure, private Atlas settings, Render port configuration, Vercel URL variables and PowerShell verification/deployment commands. Hosted readiness and browser login still need to pass after redeployment.
+For the Vercel frontend and the Render FastAPI service, see the [production login and deployment guide](docs/production-login.md). Render passes health and Atlas readiness, and both stable website origins pass login and registration CORS checks. Use `https://room-room-810f.vercel.app`; individual deployment URLs have different origins and remain blocked unless explicitly allowed. The local Blueprint records both stable production domains. The guide includes exact values and PowerShell verification commands. Successful production account login remains unverified.
 
 ## Repository
 

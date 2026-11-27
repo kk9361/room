@@ -1,0 +1,11 @@
+"use client";
+import { useEffect, useState } from "react";
+import { api } from "@/lib/api";
+import type { PaymentProfile } from "@/lib/types";
+import { Field, FormError } from "./ui";
+export function PaymentDetails() {
+  const [profile, setProfile] = useState<PaymentProfile | null>(null), [upi, setUpi] = useState(""), [name, setName] = useState("");
+  const [confirmed, setConfirmed] = useState(false), [error, setError] = useState(""), [busy, setBusy] = useState(false), [saved, setSaved] = useState(false);
+  useEffect(() => { let live = true; api<PaymentProfile>("/users/me/payment-profile").then(data => { if (live) { setProfile(data); setUpi(data.upi_id); setName(data.account_name); } }).catch(reason => { if (live) setError(reason.message); }); return () => { live = false; }; }, []);
+  return <section className="panel payment-profile"><details><summary>My UPI receiving details {profile?.upi_id ? `· ${profile.upi_id}` : "· not configured"}</summary><form className="form-stack" onSubmit={async event => { event.preventDefault(); setBusy(true); setError(""); setSaved(false); try { const data = await api<PaymentProfile>("/users/me/payment-profile", { method: "PUT", body: JSON.stringify({ upi_id: upi, account_name: name, confirmation: "I CONFIRM THIS IS MY UPI ID" }) }); setProfile(data); setSaved(true); } catch (reason) { setError((reason as Error).message); } finally { setBusy(false); } }}><Field label="Your UPI ID"><input value={upi} onChange={event => setUpi(event.target.value)} required autoCapitalize="none" /></Field><Field label="Name on receiving account"><input value={name} onChange={event => setName(event.target.value)} required /></Field><label className="inline-check"><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />I confirm this is my UPI ID and receiving account.</label><p className="muted">Saved details are confirmed by you. RoomMate Ledger has no bank verification provider connected.</p><FormError error={error} />{saved && <p role="status">Payment details saved.</p>}<button className="button primary" disabled={!confirmed || busy}>{busy ? "Saving…" : "Save payment details"}</button></form></details></section>;
+}

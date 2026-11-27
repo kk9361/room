@@ -14,14 +14,31 @@ PRIVATE_TEXT = "a-private-password-and-connection-string-that-must-not-be-logged
 @pytest.mark.parametrize(
     "stage,exc,expected_action,expected_code",
     [
-        ("database_connection", OperationFailure(PRIVATE_TEXT, code=8000), "check_atlas_database_user_credentials", 8000),
-        ("database_connection", ServerSelectionTimeoutError(PRIVATE_TEXT), "check_atlas_network_access_dns_tls", None),
+        (
+            "database_connection",
+            OperationFailure(PRIVATE_TEXT, code=8000),
+            "check_atlas_database_user_credentials",
+            8000,
+        ),
+        (
+            "database_connection",
+            ServerSelectionTimeoutError(PRIVATE_TEXT),
+            "check_atlas_network_access_dns_tls",
+            None,
+        ),
         ("indexes", OperationFailure(PRIVATE_TEXT, code=13), "check_database_user_permissions", 13),
-        ("indexes", OperationFailure(PRIVATE_TEXT, code=85), "check_database_indexes_and_duplicate_records", 85),
+        (
+            "indexes",
+            OperationFailure(PRIVATE_TEXT, code=85),
+            "check_database_indexes_and_duplicate_records",
+            85,
+        ),
         ("bootstrap", ValueError(PRIVATE_TEXT), "check_bootstrap_configuration", None),
     ],
 )
-def test_failed_database_startup_stays_unready_and_logs_safe_diagnostics(monkeypatch, caplog, stage, exc, expected_action, expected_code):
+def test_failed_database_startup_stays_unready_and_logs_safe_diagnostics(
+    monkeypatch, caplog, stage, exc, expected_action, expected_code
+):
     config = Settings(
         _env_file=None,
         app_env="test",
@@ -50,7 +67,11 @@ def test_failed_database_startup_stays_unready_and_logs_safe_diagnostics(monkeyp
         response = client.get("/api/v1/health/ready")
         assert response.status_code == 503
         assert response.json()["error"]["code"] == "NOT_READY"
-    events = [json.loads(record.message) for record in caplog.records if '"event": "database_unavailable"' in record.message]
+    events = [
+        json.loads(record.message)
+        for record in caplog.records
+        if '"event": "database_unavailable"' in record.message
+    ]
     assert len(events) == 1
     assert events[0]["stage"] == stage
     assert events[0]["error_type"] == type(exc).__name__

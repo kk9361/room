@@ -1,11 +1,15 @@
-import { useState } from "react";
-import { Text, View, Alert, Share } from "react-native";
+import { useEffect, useState } from "react";
+import { Text, View, Alert, Share, AppState, Platform } from "react-native";
+import * as SecureStore from "expo-secure-store";
+import * as ImagePicker from "expo-image-picker";
+import { manipulateAsync, SaveFormat } from "expo-image-manipulator";
 import { useRouter } from "expo-router";
 import { useSession } from "../../src/session";
 import { useResource } from "../../src/hooks";
 import {
   post,
   patch,
+  api,
   changePassword,
   type Room,
   type User,
@@ -22,8 +26,10 @@ import {
   ErrorMessage,
   colors,
   styles,
+  Avatar,
 } from "../../src/ui";
 import { RoomSwitch } from "../../src/room-switch";
+import { floatingQuickAdd, hasFloatingQuickAdd } from "../../src/quick-add";
 export default function Profile() {
   const session = useSession(),
     { user, room } = session,
@@ -42,7 +48,11 @@ export default function Profile() {
     [confirmation, setConfirmation] = useState("");
   const [error, setError] = useState(""),
     [message, setMessage] = useState(""),
-    [busy, setBusy] = useState(false);
+    [busy, setBusy] = useState(false),
+    [photoBusy, setPhotoBusy] = useState(false);
+  const [overlayGranted, setOverlayGranted] = useState(false),
+    [quickAddEnabled, setQuickAddEnabled] = useState(false),
+    [quickAddBusy, setQuickAddBusy] = useState(false);
   const members = useResource<{ items: Member[] }>(
     room ? `/rooms/${room.id}/members` : null,
   );
@@ -51,6 +61,25 @@ export default function Profile() {
   );
   const admin =
     room?.members.find((m) => m.user_id === user?.id)?.role === "room_admin";
+  useEffect(() => {
+    if (!hasFloatingQuickAdd || !user) return;
+    let live = true;
+    const sync = async () => {
+      try {
+        const granted = await floatingQuickAdd.canDrawOverlays();
+        const desired = await SecureStore.getItemAsync("roommate-quick-add-enabled");
+        if (!live) return;
+        setOverlayGranted(granted);
+        if (granted && desired === "1") setQuickAddEnabled(await floatingQuickAdd.start());
+        else setQuickAddEnabled(false);
+      } catch {
+        if (live) setQuickAddEnabled(false);
+      }
+    };
+    void sync();
+    const subscription = AppState.addEventListener("change", state => { if (state === "active") void sync(); });
+    return () => { live = false; subscription.remove(); };
+  }, [user?.id]);
   async function act(action: () => Promise<unknown>, success: string) {
     setBusy(true);
     setError("");
@@ -70,7 +99,7 @@ export default function Profile() {
   return (
     <Screen
       title="Your space"
-      subtitle={`@${user?.username} · ${user?.platform_role === "super_admin" ? "Platform administrator" : "RoomMate member"}`}
+      subtitle={`${user?.email || `@${user?.username}`} · ${user?.platform_role === "super_admin" ? "Platform administrator" : "RoomMate member"}`}
       refresh={() => {
         session.refresh().catch((e) => setError(e.message));
         members.refresh();
@@ -86,13 +115,73 @@ export default function Profile() {
           {message}
         </Text>
       )}
-      <Button
-        title="My personal expenses"
-        onPress={() => router.push("/personal")}
-      />
+      <View style={styles.grid}>
+        <Button title="Payments centre" secondary fullWidth style={{ width: "48%", alignSelf: "stretch" }} onPress={() => router.push("/payments")} />
+        <Button title="Personal expenses" secondary fullWidth style={{ width: "48%", alignSelf: "stretch" }} onPress={() => router.push("/personal")} />
+        <Button title="Budgets & savings" secondary fullWidth style={{ width: "48%", alignSelf: "stretch" }} onPress={() => router.push("/planning")} />
+        <Button title="Activity centre" secondary fullWidth style={{ width: "48%", alignSelf: "stretch" }} onPress={() => router.push("/activity")} />
+        {!!room && <Button title="Room chat" secondary fullWidth style={{ width: "48%", alignSelf: "stretch" }} onPress={() => router.push("/chat")} />}
+      </View>
+      {user?.platform_role === "super_admin" && (
+        <Button title="Platform administration" secondary onPress={() => router.push("/admin")} />
+      )}
       <RoomSwitch />
+      {Platform.OS === "android" && <Card>
+        <Text style={styles.heading}>Floating Quick Add</Text>
+        <Text style={styles.subtitle}>An optional + bubble opens the compact expense form over other apps. It receives touches only on the bubble; it does not read other apps or capture the screen. Android requires you to allow “Display over other apps” in Settings.</Text>
+        {!hasFloatingQuickAdd ? <Text style={styles.statLabel}>This build does not include the Android shortcut module.</Text> : <>
+          <Text style={[styles.statLabel, { color: overlayGranted ? colors.success : colors.warning }]}>{overlayGranted ? "Overlay permission allowed" : "Overlay permission not yet allowed"} · {quickAddEnabled ? "Shortcut on" : "Shortcut off"}</Text>
+          <Button title={quickAddBusy ? "Working…" : quickAddEnabled ? "Disable floating shortcut" : overlayGranted ? "Enable floating shortcut" : "Allow overlay and enable shortcut"} secondary={quickAddEnabled || overlayGranted} disabled={quickAddBusy} onPress={async () => {
+            setQuickAddBusy(true); setError(""); setMessage("");
+            try {
+              if (quickAddEnabled) {
+                await SecureStore.setItemAsync("roommate-quick-add-enabled", "0");
+                await floatingQuickAdd.stop(); setQuickAddEnabled(false); setMessage("Floating shortcut disabled.");
+              } else {
+                await SecureStore.setItemAsync("roommate-quick-add-enabled", "1");
+                const allowed = await floatingQuickAdd.canDrawOverlays();
+                if (!allowed) {
+                  await floatingQuickAdd.openOverlaySettings();
+                  setMessage("Allow RoomMate Ledger to display over other apps, then return here. The shortcut will turn on automatically.");
+                  return;
+                }
+                const started = await floatingQuickAdd.start();
+                if (!started) throw new Error("Android did not start the floating shortcut. Check overlay permission and notification settings.");
+                setOverlayGranted(true); setQuickAddEnabled(true); setMessage("Floating shortcut enabled. Double-tap the + bubble to open Quick Add.");
+              }
+            } catch (reason) { setError((reason as Error).message); }
+            finally { setQuickAddBusy(false); }
+          }} />
+          <Text style={styles.statLabel}>Android may hide the bubble if it stops the background service or if overlay permission is revoked. Disable it here or from its ongoing notification.</Text>
+        </>}
+      </Card>}
       <Card>
         <Text style={styles.heading}>Your profile</Text>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 14 }}>
+          <Avatar name={user?.display_name || "RoomMate"} source={user?.avatar_data} size={68} />
+          <View style={{ flex: 1, gap: 8 }}>
+            <Text style={styles.subtitle}>Your photo appears next to your name for your roommates.</Text>
+            <Button secondary title={photoBusy ? "Preparing photo…" : "Choose profile photo"} disabled={photoBusy} onPress={async () => {
+              setPhotoBusy(true); setError("");
+              try {
+                const picked = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images"], allowsEditing: true, aspect: [1, 1], quality: 0.8 });
+                if (picked.canceled || !picked.assets[0]) return;
+                let avatar: string | null = null;
+                for (const compress of [0.65, 0.45, 0.3, 0.2]) {
+                  const resized = await manipulateAsync(picked.assets[0].uri, [{ resize: { width: 256, height: 256 } }], { compress, format: SaveFormat.JPEG, base64: true });
+                  if (resized.base64 && resized.base64.length < 46_000) { avatar = `data:image/jpeg;base64,${resized.base64}`; break; }
+                }
+                if (!avatar) throw new Error("Choose a smaller photo and try again.");
+                session.setUser(await api<User>("/users/me/avatar", { method: "PUT", body: JSON.stringify({ avatar_data: avatar }) }));
+                members.refresh(); setMessage("Profile photo updated.");
+              } catch (reason) { setError((reason as Error).message); }
+              finally { setPhotoBusy(false); }
+            }} />
+            {!!user?.avatar_data && <Button secondary title="Remove photo" disabled={photoBusy} onPress={async () => {
+              setPhotoBusy(true); try { session.setUser(await api<User>("/users/me/avatar", { method: "PUT", body: JSON.stringify({ avatar_data: null }) })); members.refresh(); setMessage("Profile photo removed."); } catch (reason) { setError((reason as Error).message); } finally { setPhotoBusy(false); }
+            }} />}
+          </View>
+        </View>
         <Input label="Display name" value={display} onChangeText={setDisplay} />
         <Button
           title="Save profile"
@@ -148,17 +237,19 @@ export default function Profile() {
           <Text style={styles.heading}>People in {room.name}</Text>
           {members.data?.items.map((m) => (
             <View key={m.user_id} style={styles.line}>
-              <Text style={styles.heading}>
-                {m.display_name}
-                {m.user_id === user?.id ? " (you)" : ""}
-              </Text>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+                <Avatar name={m.display_name || "RoomMate"} source={m.avatar_data} size={40} />
+                <Text style={styles.heading}>{m.display_name}{m.user_id === user?.id ? " (you)" : ""}</Text>
+              </View>
               <Text style={styles.subtitle}>
                 {m.role === "room_admin" ? "Administrator" : "Member"} ·{" "}
                 {m.status}
               </Text>
               {admin && room.status === "active" && (
-                <View style={{ gap: 8 }}>
+                <View style={styles.actionRow}>
                   <Button
+                    fullWidth
+                    style={styles.actionButton}
                     secondary
                     title={
                       m.role === "room_admin"
@@ -190,6 +281,8 @@ export default function Profile() {
                     }
                   />
                   <Button
+                    fullWidth
+                    style={styles.actionButton}
                     secondary
                     title={
                       m.status === "active"
@@ -235,10 +328,13 @@ export default function Profile() {
           <Card>
             <Text style={styles.heading}>Invite a roommate</Text>
             <Input
-              label="Their username or email"
+              label="Roommate email address or username"
               value={invite}
               onChangeText={setInvite}
               autoCapitalize="none"
+              keyboardType="email-address"
+              autoComplete="email"
+              autoCorrect={false}
             />
             <Button
               title="Create invitation"
@@ -445,7 +541,7 @@ export default function Profile() {
           onChangeText={setCurrent}
         />
         <Input
-          label="New password (at least 12 characters)"
+          label="New password (at least 6 characters)"
           secureTextEntry
           value={next}
           onChangeText={setNext}
@@ -461,6 +557,7 @@ export default function Profile() {
           disabled={busy}
           onPress={() =>
             act(async () => {
+              if (next.length < 6) throw new Error("Use at least 6 characters for your new password.");
               if (next !== confirmation)
                 throw new Error("New passwords do not match.");
               session.setUser(await changePassword(current, next));
@@ -475,12 +572,12 @@ export default function Profile() {
         secondary
         title="Sign out"
         disabled={busy}
-        onPress={() =>
-          act(async () => {
-            await session.logout();
-            router.replace("/");
-          }, "Signed out.")
-        }
+        onPress={async () => {
+          setBusy(true);
+          try { await session.logout(); }
+          catch (error) { setError((error as Error).message); }
+          finally { setBusy(false); }
+        }}
       />
     </Screen>
   );

@@ -19,7 +19,7 @@ test("bootstrap login, forced password change, create a room and invite members"
   ).toBeVisible();
   await page.getByLabel("Current password").fill("TemporaryAdmin!123");
   await page
-    .getByLabel("New password (at least 12 characters)")
+    .getByLabel("New password (at least 6 characters)")
     .fill("NewAdminPassword!123");
   await page.getByLabel("Confirm new password").fill("NewAdminPassword!123");
   await page
@@ -53,6 +53,7 @@ test("bootstrap login, forced password change, create a room and invite members"
     const registered = await request.post("/api/v1/auth/register", {
       data: {
         username,
+        email: `${username}@example.test`,
         display_name: username === "bob" ? "Bob" : "Chris",
         password: "MemberPassword!123",
       },
@@ -73,7 +74,7 @@ test("bootstrap login, forced password change, create a room and invite members"
       .getByRole("main")
       .getByRole("button", { name: "Invite a roommate", exact: true })
       .click();
-    await page.getByLabel("Their username or email").fill(username);
+    await page.getByLabel("Roommate email address or username").fill(username === "bob" ? "bob@example.test" : username);
     await page.getByRole("button", { name: "Create invitation" }).click();
     const token = await page
       .getByLabel("One-time invitation token")
@@ -97,6 +98,56 @@ test("bootstrap login, forced password change, create a room and invite members"
     .storageState({ path: "../../artifacts/admin-state.json" });
   expect(errors).toEqual([]);
 });
+
+test("email-first signup allows repeated names, reveals passwords, and starts room setup", async ({ page }) => {
+  for (const email of ["twin.one@example.test", "twin.two@example.test"]) {
+    await page.goto("/");
+    await page.getByRole("button", { name: "New here? Create an account" }).click();
+    await page.getByLabel("Your name").fill("Alex Morgan");
+    await page.getByLabel("Email address").fill(email);
+    await page.getByLabel("Password (at least 6 characters)").fill("TwinRoommate!123");
+    await page.getByRole("button", { name: "Show password" }).click();
+    await expect(page.getByLabel("Password (at least 6 characters)")).toHaveAttribute("type", "text");
+    await page.getByRole("button", { name: "Hide password" }).click();
+    await expect(page.getByLabel("Password (at least 6 characters)")).toHaveAttribute("type", "password");
+    await page.getByRole("button", { name: "Create account", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "A shared home starts here." })).toBeVisible();
+
+    if (email === "twin.one@example.test") {
+      await page.getByRole("button", { name: "Create a room" }).click();
+      await page.getByLabel("Room name").fill("Alex's shared home");
+      await page.getByRole("button", { name: "Create room", exact: true }).click();
+      await expect(page.getByRole("heading", { name: "Recent shared expenses" })).toBeVisible();
+      await page.getByRole("link", { name: "Reports", exact: true }).click();
+      await expect(page.getByRole("heading", { name: "Reports", exact: true })).toBeVisible();
+      await page.goBack();
+      await expect(page.getByRole("heading", { name: "Recent shared expenses" })).toBeVisible();
+      await page.goForward();
+      await expect(page.getByRole("heading", { name: "Reports", exact: true })).toBeVisible();
+    }
+
+    await page.getByRole("button", { name: "Sign out" }).click();
+    await expect(page.getByLabel("Username or email")).toBeVisible();
+    await page.getByRole("button", { name: "Forgot password?" }).click();
+    await page.getByLabel("Email address").fill(email);
+    await page.getByRole("button", { name: "Send reset link" }).click();
+    await expect(page.locator(".alert.error")).toContainText("Email recovery is not configured");
+    await page.getByRole("button", { name: "Back to sign in" }).click();
+    await page.getByLabel("Username or email").fill(email);
+    await page.getByLabel("Password", { exact: true }).fill("TwinRoommate!123");
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await expect(page.getByRole("heading", {
+      name: email === "twin.one@example.test" ? "Recent shared expenses" : "A shared home starts here.",
+    })).toBeVisible();
+    await page.getByRole("button", { name: "Sign out" }).click();
+    await expect(page.getByLabel("Username or email")).toBeVisible();
+  }
+
+  await page.goto("/reset-password");
+  await expect(page.getByRole("heading", { name: "Choose a new password." })).toBeVisible();
+  await expect(page.getByText("Request a fresh password reset link from the sign-in page.")).toBeVisible();
+});
+
 test("equal, exact and percentage previews save and balances reconcile", async ({
   page,
 }) => {
@@ -144,7 +195,61 @@ test("equal, exact and percentage previews save and balances reconcile", async (
     page.getByRole("heading", { name: "Suggested transfers" }),
   ).toBeVisible();
   await expect(page.locator(".balance-members .balance-member")).toHaveCount(3);
+  await page.locator(".balance-member").filter({ hasText: "Bob" }).getByRole("button", { name: "View statement" }).click();
+  await expect(page.getByRole("dialog").getByRole("heading", { name: "Bob’s statement" })).toBeVisible();
+  await expect(page.getByRole("dialog").getByText("Related shared expenses")).toBeVisible();
+  await page.getByRole("dialog").getByRole("button", { name: "Open payments centre" }).click();
+  await expect(page.getByRole("heading", { name: "Payments", exact: true })).toBeVisible();
 });
+
+test("Payments centre requests and confirms a partial roommate payment", async ({
+  page,
+  browser,
+}) => {
+  await signIn(page);
+  await page.goto("/payments");
+  await page.getByRole("tab", { name: "To receive" }).click();
+  await page.locator(".payment-line").filter({ hasText: "Bob owes you" }).getByRole("button", { name: "Request payment" }).click();
+  const requestDialog = page.getByRole("dialog");
+  await requestDialog.getByLabel(/Amount/).fill("1.00");
+  await requestDialog.getByLabel("Message (optional)").fill("Utilities share");
+  await requestDialog.getByRole("button", { name: "Send request" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await page.getByRole("tab", { name: "Requests sent" }).click();
+  await expect(page.getByText("Utilities share")).toBeVisible();
+
+  const memberContext = await browser.newContext({ baseURL: new URL(page.url()).origin });
+  const memberPage = await memberContext.newPage();
+  await memberPage.goto("/");
+  await memberPage.getByLabel("Username or email").fill("bob");
+  await memberPage.getByLabel("Password", { exact: true }).fill("MemberPassword!123");
+  await memberPage.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(
+    memberPage.getByRole("link", { name: "Open settings for Bob" }),
+  ).toBeVisible();
+  await memberPage.getByRole("link", { name: "Payments", exact: true }).click();
+  await memberPage.getByRole("tab", { name: /Requests received/ }).click();
+  await expect(memberPage.getByText("Utilities share")).toBeVisible();
+  await memberPage.getByRole("button", { name: "Accept" }).click();
+  await memberPage.getByRole("button", { name: "Record payment" }).click();
+  const paymentDialog = memberPage.getByRole("dialog");
+  await paymentDialog.getByLabel(/Amount/).fill("0.50");
+  await paymentDialog.getByLabel("Payment method").selectOption("cash");
+  await paymentDialog.getByLabel("Note (optional)").fill("Partial cash payment");
+  await paymentDialog.getByRole("button", { name: "Record payment" }).click();
+  await expect(paymentDialog).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await page.getByRole("tab", { name: "History" }).click();
+  await expect(page.getByText("Partial cash payment")).toBeVisible();
+  await expect(page.getByText(/CASH/)).toBeVisible();
+  await page.getByRole("button", { name: "Confirm received" }).click();
+  await page.getByRole("tab", { name: "Requests sent" }).click();
+  await expect(page.getByText("partially paid", { exact: true })).toBeVisible();
+  await expect(page.getByText(/₹0\.50 received/)).toBeVisible();
+  await memberContext.close();
+});
+
 test("personal expenses stay out of shared reports, support editing and deletion", async ({
   page,
   request,
@@ -386,6 +491,64 @@ test('member permissions and offline submissions show errors without saving', as
   await page.getByRole('button', { name: 'Retry', exact: true }).click();
   await expect(page.locator('.alert.error')).toHaveCount(0);
   await expect(page.getByText('Weekly groceries', { exact: true })).toBeVisible();
+});
+
+test("real payer details, report filters, private budgets and savings goals work", async ({ page, request }) => {
+  await signIn(page);
+  const auth = { Authorization: `Bearer ${adminAccess}` };
+  const root = `/api/v1/rooms/${roomId}`;
+  const category = await (await request.post(root + "/categories", { headers: auth, data: { name: "Reporting QA category" } })).json();
+  const created = await request.post(root + "/expenses", { headers: { ...auth, "Idempotency-Key": "report-details-browser" }, data: { description: "Actual payer detail fixture", total_paise: 33800, expense_date: "2026-11-15", paid_by: bobId, participants: [adminId, bobId], category_id: category.id } });
+  expect(created.status()).toBe(201);
+  await page.goto("/expenses");
+  await page.getByRole("button", { name: "View Actual payer detail fixture" }).click();
+  await expect(page.getByRole("dialog").getByText("Paid by Bob", { exact: true })).toBeVisible();
+  await expect(page.getByRole("dialog")).toContainText("Audit history");
+  await page.getByRole("button", { name: "Close dialog" }).click();
+  await page.getByLabel("Paid by", { exact: true }).selectOption(bobId);
+  await expect(page.getByText("Actual payer detail fixture", { exact: true })).toBeVisible();
+  await expect(page.getByText("Weekly groceries", { exact: true })).toHaveCount(0);
+  await page.goto("/reports");
+  await page.getByLabel("Reference date").fill("2026-11-15");
+  await page.getByLabel("Report category").selectOption(category.id);
+  await expect(page.locator(".report-summary h2")).toHaveText("₹338.00");
+  await page.getByLabel("Report period").selectOption("daily");
+  await expect(page.locator(".report-summary")).toContainText("2026-11-15");
+  await expect(page.getByRole("heading", { name: "Category comparison" })).toBeVisible();
+  await page.getByLabel("Reference date").fill("2026-11-16");
+  await expect(page.locator(".report-summary h2")).toHaveText("₹0.00");
+  await page.goto("/budgets");
+  await page.getByLabel("Budget month").fill("2026-11");
+  await page.getByRole("button", { name: "Edit budget", exact: true }).click();
+  await page.getByLabel("Monthly limit (₹)").fill("5000");
+  await page.getByRole("button", { name: "Save budget", exact: true }).click();
+  await expect(page.getByText(/₹5,000.00 limit/)).toBeVisible();
+  await page.getByRole("button", { name: "New savings goal", exact: true }).click();
+  await page.getByLabel("Goal name").fill("Browser QA emergency fund");
+  await page.getByLabel("Target amount (₹)").fill("10000");
+  await page.getByLabel("Progress saved (₹)").fill("250");
+  await page.getByRole("button", { name: "Save goal", exact: true }).click();
+  await expect(page.getByText("Browser QA emergency fund", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Update goal", exact: true }).click();
+  await page.getByLabel("Progress saved (₹)").fill("500");
+  await page.getByRole("button", { name: "Save goal", exact: true }).click();
+  await expect(page.getByText("₹500.00 of ₹10,000.00", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Archive", exact: true }).click();
+  await page.getByRole("button", { name: "Keep goal" }).click();
+  await expect(page.getByText("Browser QA emergency fund", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Archive", exact: true }).click();
+  await page.getByRole("button", { name: "Confirm archive", exact: true }).click();
+  await expect(page.getByText("Browser QA emergency fund", { exact: true })).toHaveCount(0);
+  await page.goto("/payments");
+  await page.getByText("My UPI receiving details", { exact: false }).click();
+  await page.getByLabel("Your UPI ID").fill("browser-fixture@bank");
+  await page.getByLabel("Name on receiving account").fill("QA recipient");
+  await page.getByRole("checkbox", { name: "I confirm this is my UPI ID and receiving account." }).check();
+  await page.getByRole("button", { name: "Save payment details" }).click();
+  await expect(page.getByText("Payment details saved.", { exact: true })).toBeVisible();
+  await page.goto("/activity");
+  await expect(page.getByRole("heading", { name: "Recent activity", exact: true })).toBeVisible();
+  await expect(page.locator(".alert.error")).toHaveCount(0);
 });
 
 test("platform admin clears all database records only after both confirmations", async ({

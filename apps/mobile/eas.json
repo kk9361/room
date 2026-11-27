@@ -6,6 +6,9 @@
   "build": {
     "preview": {
       "distribution": "internal",
+      "env": {
+        "EXPO_PUBLIC_API_URL": "https://roommate-ledger-api.onrender.com/api/v1"
+      },
       "android": {
         "buildType": "apk"
       }
@@ -15,7 +18,7 @@
         "buildType": "app-bundle"
       },
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://YOUR_BACKEND_HOST/api/v1"
+        "EXPO_PUBLIC_API_URL": "https://roommate-ledger-api.onrender.com/api/v1"
       }
     }
   }

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useRouter } from "expo-router";
 import { Text, View, Modal, Alert, Share } from "react-native";
 import * as Crypto from "expo-crypto";
 import { useSession } from "../../src/session";
@@ -28,6 +29,7 @@ import {
 import { RoomSwitch } from "../../src/room-switch";
 export default function Settle() {
   const { user, room } = useSession();
+  const router = useRouter();
   const [page, setPage] = useState(1),
     [open, setOpen] = useState(false),
     [error, setError] = useState(""),
@@ -143,6 +145,11 @@ export default function Settle() {
                 {money(Math.abs(b.net_paise))}
               </Text>
             </View>
+            <Button
+              secondary
+              title="View statement"
+              onPress={() => router.push({ pathname: "/member-statement", params: { memberId: b.user_id } })}
+            />
           </View>
         ))}
       </Card>
@@ -181,7 +188,7 @@ export default function Settle() {
                 <Text style={styles.heading}>{money(s.amount_paise)}</Text>
                 <Badge
                   label={s.status}
-                  tone={s.status === "confirmed" ? "success" : s.status === "pending" ? "warning" : "neutral"}
+                  tone={s.status === "completed" ? "success" : s.status === "pending" ? "warning" : "neutral"}
                 />
               </View>
               <Text style={styles.subtitle}>

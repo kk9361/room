@@ -1,6 +1,6 @@
 "use client";
 import { useState, type FormEvent } from "react";
-import { Check, LockKeyhole } from "lucide-react";
+import { Check, Eye, EyeOff, LockKeyhole } from "lucide-react";
 import {
   api,
   post,
@@ -56,6 +56,7 @@ export function ExpenseForm({
   const [split, setSplit] = useState("equal");
   const [inputs, setInputs] = useState<Record<string, string>>({});
   const [notes, setNotes] = useState(existing?.notes || "");
+  const [paymentMethod, setPaymentMethod] = useState(existing?.payment_method || "other");
   const [key] = useState(() => crypto.randomUUID());
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("");
@@ -80,6 +81,7 @@ export function ExpenseForm({
           category_id: category || null,
           amount_paise: paise,
           notes,
+          payment_method: paymentMethod,
         };
         if (existing) await patch(`/personal/expenses/${existing.id}`, body);
         else await post("/personal/expenses", body);
@@ -258,6 +260,12 @@ export function ExpenseForm({
         </>
       )}
       {personal && (
+        <Field label="Payment method"><select value={paymentMethod} onChange={e => setPaymentMethod(e.target.value)}>
+          <option value="cash">Cash</option><option value="upi">UPI</option><option value="debit_card">Debit card</option>
+          <option value="credit_card">Credit card</option><option value="bank">Bank transfer</option><option value="other">Other</option>
+        </select></Field>
+      )}
+      {personal && (
         <Field label="Notes (optional)">
           <textarea
             maxLength={2000}
@@ -306,7 +314,8 @@ export function SimpleForm({
     Object.fromEntries(fields.map((f) => [f.key, f.value || ""])),
   );
   const [error, setError] = useState(""),
-    [busy, setBusy] = useState(false);
+    [busy, setBusy] = useState(false),
+    [visiblePasswords, setVisiblePasswords] = useState<Record<string, boolean>>({});
   return (
     <form
       className="form-stack"
@@ -326,30 +335,50 @@ export function SimpleForm({
     >
       <FormError error={error} />
       {note && <p className="muted">{note}</p>}
-      {fields.map((f) => (
-        <Field label={f.label} key={f.key}>
-          {f.type === "textarea" ? (
-            <textarea
-              required={f.required !== false}
-              maxLength={f.maxLength || 5000}
-              value={values[f.key]}
-              onChange={(e) =>
-                setValues({ ...values, [f.key]: e.target.value })
-              }
-            />
-          ) : (
-            <input
-              required={f.required !== false}
-              type={f.type || "text"}
-              maxLength={f.maxLength || 200}
-              value={values[f.key]}
-              onChange={(e) =>
-                setValues({ ...values, [f.key]: e.target.value })
-              }
-            />
-          )}
-        </Field>
-      ))}
+      {fields.map((f) =>
+        f.type === "password" ? (
+          <div className="field" key={f.key}>
+            <label htmlFor={`simple-${f.key}`}>{f.label}</label>
+            <div className="password-wrap">
+              <input
+                id={`simple-${f.key}`}
+                required={f.required !== false}
+                type={visiblePasswords[f.key] ? "text" : "password"}
+                maxLength={f.maxLength || 200}
+                value={values[f.key]}
+                onChange={(e) => setValues({ ...values, [f.key]: e.target.value })}
+              />
+              <button
+                type="button"
+                className="password-toggle"
+                aria-label={visiblePasswords[f.key] ? "Hide password" : "Show password"}
+                onClick={() => setVisiblePasswords((previous) => ({ ...previous, [f.key]: !previous[f.key] }))}
+              >
+                {visiblePasswords[f.key] ? <EyeOff size={18} /> : <Eye size={18} />}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <Field label={f.label} key={f.key}>
+            {f.type === "textarea" ? (
+              <textarea
+                required={f.required !== false}
+                maxLength={f.maxLength || 5000}
+                value={values[f.key]}
+                onChange={(e) => setValues({ ...values, [f.key]: e.target.value })}
+              />
+            ) : (
+              <input
+                required={f.required !== false}
+                type={f.type || "text"}
+                maxLength={f.maxLength || 200}
+                value={values[f.key]}
+                onChange={(e) => setValues({ ...values, [f.key]: e.target.value })}
+              />
+            )}
+          </Field>
+        ),
+      )}
       <button className="button primary" disabled={busy}>
         {busy ? "Saving…" : submitLabel}
       </button>
@@ -364,13 +393,14 @@ export function PasswordForm({ done }: { done: (user: User) => void }) {
         { key: "current", label: "Current password", type: "password" },
         {
           key: "next",
-          label: "New password (at least 12 characters)",
+          label: "New password (at least 6 characters)",
           type: "password",
         },
         { key: "confirm", label: "Confirm new password", type: "password" },
       ]}
       submitLabel="Change password"
       action={async (v) => {
+        if (v.next.length < 6) throw new Error("Use at least 6 characters for your new password.");
         if (v.next !== v.confirm)
           throw new Error("New passwords do not match.");
         const result = await post<{ access_token: string; user: User }>(

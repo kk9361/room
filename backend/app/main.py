@@ -58,13 +58,17 @@ def create_app(settings=None, database=None):
                 action = "check_database_indexes_and_duplicate_records"
             elif stage == "bootstrap":
                 action = "check_bootstrap_configuration"
-            logger.error(json.dumps({
-                "event": "database_unavailable",
-                "stage": stage,
-                "error_type": type(exc).__name__,
-                "code": code if isinstance(code, int) else None,
-                "action": action,
-            }))
+            logger.error(
+                json.dumps(
+                    {
+                        "event": "database_unavailable",
+                        "stage": stage,
+                        "error_type": type(exc).__name__,
+                        "code": code if isinstance(code, int) else None,
+                        "action": action,
+                    }
+                )
+            )
         yield
         if client:
             await client.close()
@@ -77,7 +81,7 @@ def create_app(settings=None, database=None):
         CORSMiddleware,
         allow_origins=origins,
         allow_credentials=True,
-        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "X-Request-ID"],
     )
 
@@ -98,10 +102,23 @@ def create_app(settings=None, database=None):
     async def request_context(request: Request, call_next):
         request.state.request_id = uid()
         start = time.monotonic()
-        if request.method in ("POST", "PATCH", "DELETE"):
+        if request.method in ("POST", "PUT", "PATCH", "DELETE"):
             origin = request.headers.get("origin")
             if origin and origin not in origins:
-                return error(request, 403, "ORIGIN_REJECTED", "Request origin is not allowed")
+                response = error(request, 403, "ORIGIN_REJECTED", "Request origin is not allowed")
+                response.headers["X-Request-ID"] = request.state.request_id
+                logger.warning(
+                    json.dumps(
+                        {
+                            "event": "origin_rejected",
+                            "request_id": request.state.request_id,
+                            "method": request.method,
+                            "path": request.url.path,
+                            "origin": origin,
+                        }
+                    )
+                )
+                return response
             chunks, size = [], 0
             async for chunk in request.stream():
                 size += len(chunk)
@@ -181,7 +198,19 @@ def create_app(settings=None, database=None):
             return error(request, 503, "NOT_READY", "Database is unavailable")
         return {"status": "ready", "database": config.mongodb_database}
 
-    for router in (auth.router, rooms.router, ledger.router, reports.router, admin.router):
+    from app.api.v1 import activity, chat, payments, planning
+
+    for router in (
+        auth.router,
+        rooms.router,
+        ledger.router,
+        reports.router,
+        admin.router,
+        payments.router,
+        activity.router,
+        chat.router,
+        planning.router,
+    ):
         app.include_router(router, prefix="/api/v1")
     return app
 

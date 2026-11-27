@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import {
   ActivityIndicator,
+  Image,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -15,18 +16,19 @@ import {
 } from "react-native";
 import { Picker } from "@react-native-picker/picker";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { ArrowLeft, Eye, EyeOff } from "lucide-react-native";
 
 export const colors = {
-  navy: "#4d287f",
-  teal: "#7040b5",
+  navy: "#542b83",
+  teal: "#7542b5",
   tealDark: "#5b328d",
-  tealSoft: "#f2ebfa",
+  tealSoft: "#f3ecfa",
   ink: "#241f2c",
   muted: "#716879",
-  bg: "#f7f5fa",
+  bg: "#f7f4fa",
   surface: "#ffffff",
-  border: "#ece7f1",
-  inputBorder: "#e4ddea",
+  border: "#ebe5f0",
+  inputBorder: "#e3dce9",
   success: "#14765f",
   warning: "#a56716",
   warningOnDark: "#ffcf99",
@@ -39,11 +41,11 @@ export const styles = StyleSheet.create({
   content: {
     alignSelf: "center",
     width: "100%",
-    maxWidth: 720,
-    paddingHorizontal: 20,
-    paddingTop: 12,
-    paddingBottom: 32,
-    gap: 14,
+    maxWidth: 760,
+    paddingHorizontal: 18,
+    paddingTop: 14,
+    paddingBottom: 36,
+    gap: 16,
   },
   pageHeader: { gap: 4, marginBottom: 2 },
   eyebrow: {
@@ -54,8 +56,8 @@ export const styles = StyleSheet.create({
     textTransform: "uppercase",
   },
   title: {
-    fontSize: 27,
-    lineHeight: 33,
+    fontSize: 29,
+    lineHeight: 36,
     fontWeight: "800",
     color: colors.navy,
     letterSpacing: -0.65,
@@ -65,14 +67,14 @@ export const styles = StyleSheet.create({
     backgroundColor: colors.surface,
     borderWidth: 1,
     borderColor: colors.border,
-    borderRadius: 18,
-    padding: 16,
-    gap: 12,
+    borderRadius: 22,
+    padding: 18,
+    gap: 14,
     shadowColor: colors.navy,
-    shadowOpacity: 0.035,
-    shadowRadius: 10,
-    shadowOffset: { width: 0, height: 3 },
-    elevation: 1,
+    shadowOpacity: 0.045,
+    shadowRadius: 14,
+    shadowOffset: { width: 0, height: 5 },
+    elevation: 2,
   },
   row: {
     flexDirection: "row",
@@ -97,8 +99,8 @@ export const styles = StyleSheet.create({
   },
   button: {
     alignSelf: "stretch",
-    minHeight: 48,
-    borderRadius: 14,
+    minHeight: 50,
+    borderRadius: 16,
     paddingHorizontal: 16,
     paddingVertical: 10,
     backgroundColor: colors.teal,
@@ -123,7 +125,7 @@ export const styles = StyleSheet.create({
     minHeight: 50,
     borderWidth: 1,
     borderColor: colors.inputBorder,
-    borderRadius: 13,
+    borderRadius: 16,
     backgroundColor: colors.surface,
     paddingHorizontal: 14,
     paddingVertical: 11,
@@ -148,7 +150,7 @@ export const styles = StyleSheet.create({
     justifyContent: "center",
     borderWidth: 1,
     borderColor: colors.inputBorder,
-    borderRadius: 13,
+    borderRadius: 16,
     backgroundColor: colors.surface,
     overflow: "hidden",
   },
@@ -440,6 +442,7 @@ export function Button({
   style?: StyleProp<ViewStyle>;
   textStyle?: StyleProp<TextStyle>;
 }) {
+  const backAction = /^back(?:\s|$)/i.test(title);
   return (
     <Pressable
       accessibilityRole="button"
@@ -459,7 +462,7 @@ export function Button({
       {loading ? (
         <ActivityIndicator color={secondary ? colors.tealDark : colors.surface} />
       ) : (
-        icon
+        icon || (backAction ? <ArrowLeft size={17} color={secondary ? colors.tealDark : colors.surface} /> : null)
       )}
       <Text
         style={[
@@ -477,37 +480,63 @@ export function Button({
 
 export function Input({ label, ...props }: TextInputProps & { label: string }) {
   const [focused, setFocused] = useState(false);
+  const [visible, setVisible] = useState(false);
   const {
     onFocus,
     onBlur,
     style: inputStyle,
     multiline,
+    secureTextEntry,
     ...inputProps
   } = props;
   return (
     <View style={styles.field}>
       <Text style={styles.label}>{label}</Text>
-      <TextInput
-        accessibilityLabel={label}
-        placeholderTextColor={colors.muted}
-        selectionColor={colors.teal}
-        multiline={multiline}
-        onFocus={(event) => {
-          setFocused(true);
-          onFocus?.(event);
-        }}
-        onBlur={(event) => {
-          setFocused(false);
-          onBlur?.(event);
-        }}
-        style={[
-          styles.input,
-          focused && styles.inputFocused,
-          multiline && { minHeight: 104, textAlignVertical: "top" },
-          inputStyle,
-        ]}
-        {...inputProps}
-      />
+      <View style={secureTextEntry ? { position: "relative" } : undefined}>
+        <TextInput
+          accessibilityLabel={label}
+          placeholderTextColor={colors.muted}
+          selectionColor={colors.teal}
+          multiline={multiline}
+          secureTextEntry={secureTextEntry && !visible}
+          onFocus={(event) => {
+            setFocused(true);
+            onFocus?.(event);
+          }}
+          onBlur={(event) => {
+            setFocused(false);
+            onBlur?.(event);
+          }}
+          style={[
+            styles.input,
+            focused && styles.inputFocused,
+            secureTextEntry && { paddingRight: 54 },
+            multiline && { minHeight: 104, textAlignVertical: "top" },
+            inputStyle,
+          ]}
+          {...inputProps}
+        />
+        {secureTextEntry && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={visible ? "Hide password" : "Show password"}
+            accessibilityState={{ selected: visible }}
+            hitSlop={8}
+            onPress={() => setVisible((value) => !value)}
+            style={{
+              position: "absolute",
+              right: 5,
+              top: 4,
+              bottom: 4,
+              width: 42,
+              alignItems: "center",
+              justifyContent: "center",
+            }}
+          >
+            {visible ? <EyeOff color={colors.muted} size={19} /> : <Eye color={colors.muted} size={19} />}
+          </Pressable>
+        )}
+      </View>
     </View>
   );
 }
@@ -560,6 +589,25 @@ export function Empty({ message }: { message: string }) {
   return (
     <View style={styles.empty}>
       <Text style={styles.emptyText}>{message}</Text>
+    </View>
+  );
+}
+
+export function Avatar({
+  name,
+  source,
+  size = 42,
+}: {
+  name: string;
+  source?: string | null;
+  size?: number;
+}) {
+  const initials = name.trim().split(/\s+/).slice(0, 2).map((part) => part[0]?.toUpperCase() || "").join("") || "?";
+  return source ? (
+    <Image accessibilityLabel={`${name} profile photo`} source={{ uri: source }} style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: colors.tealSoft }} />
+  ) : (
+    <View accessibilityLabel={`${name} profile initials`} style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: colors.tealSoft, alignItems: "center", justifyContent: "center" }}>
+      <Text style={{ color: colors.tealDark, fontWeight: "800", fontSize: Math.max(12, size * 0.34) }}>{initials}</Text>
     </View>
   );
 }

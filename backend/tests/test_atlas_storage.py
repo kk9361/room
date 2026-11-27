@@ -44,7 +44,11 @@ def test_application_rejects_local_or_incomplete_database_connections(app_env, u
 def test_database_uri_is_required_without_a_local_default(monkeypatch):
     monkeypatch.delenv("MONGODB_URI", raising=False)
     with pytest.raises(ValidationError, match="mongodb_uri"):
-        Settings(_env_file=None, app_env="development", jwt_secret="testing-only-secret-with-at-least-32-characters")
+        Settings(
+            _env_file=None,
+            app_env="development",
+            jwt_secret="testing-only-secret-with-at-least-32-characters",
+        )
 
 
 def test_validation_errors_do_not_print_database_credentials():

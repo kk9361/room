@@ -1,11 +1,12 @@
+import asyncio
 import json
-from datetime import date
+from datetime import date, timedelta
 
 from fastapi import Request
 from pymongo import ReturnDocument
 
 from app.core.errors import DomainError, require
-from app.core.security import digest, now
+from app.core.security import digest, now, uid
 from app.repositories.store import Store
 
 
@@ -39,6 +40,41 @@ async def room_access(request, room_id, user, admin=False, write=False):
     return room, membership
 
 
+async def financial_room_lock(room_id: str, request: Request):
+    """Cross-worker lease for financial writes with a short bounded contention wait."""
+    from app.services.auth import bearer, current_user
+
+    user = await current_user(request, await bearer(request))
+    await room_access(request, room_id, user, write=True)
+    owner = uid()
+    timestamp = now()
+    result = None
+    for _ in range(80):
+        timestamp = now()
+        result = await store(request).db.rooms.find_one_and_update(
+            {
+                "_id": room_id,
+                "$or": [
+                    {"financial_lock": {"$exists": False}},
+                    {"financial_lock.expires_at": {"$lte": timestamp}},
+                ],
+            },
+            {"$set": {"financial_lock": {"owner": owner, "expires_at": timestamp + timedelta(seconds=90)}}},
+        )
+        if result is not None:
+            break
+        await asyncio.sleep(0.025)
+    require(
+        result is not None, "Another financial update is in progress. Retry with the same request key.", 409
+    )
+    try:
+        yield
+    finally:
+        await store(request).db.rooms.update_one(
+            {"_id": room_id, "financial_lock.owner": owner}, {"$unset": {"financial_lock": ""}}
+        )
+
+
 async def category_access(request, category_id, scope_key):
     if category_id:
         await store(request).get(
@@ -49,18 +85,27 @@ async def category_access(request, category_id, scope_key):
 async def throttle(request, action, identifier="", limit=10, seconds=60):
     db = store(request).db
     timestamp = now()
-    bucket = int(timestamp.timestamp()) // seconds
     client = request.client.host if request.client else "unknown"
-    key = digest(f"{action}:{client}:{identifier.lower()}:{bucket}")
+    key = digest(f"{action}:{client}:{identifier.lower()}")
     from datetime import timedelta
 
     doc = await db.rate_limits.find_one_and_update(
         {"_id": key},
-        {"$inc": {"count": 1}, "$setOnInsert": {"expires_at": timestamp + timedelta(seconds=seconds * 2)}},
+        {
+            "$push": {"attempts": {"$each": [timestamp], "$slice": -(limit + 1)}},
+            "$set": {"expires_at": timestamp + timedelta(seconds=seconds * 2)},
+        },
         upsert=True,
         return_document=ReturnDocument.AFTER,
     )
-    require(doc["count"] <= limit, "Too many attempts. Please try again later.", 429, "RATE_LIMITED")
+    window_start = timestamp - timedelta(seconds=seconds)
+    recent_attempts = [attempt for attempt in doc.get("attempts", []) if attempt > window_start]
+    require(
+        len(recent_attempts) <= limit,
+        "Too many attempts. Please try again later.",
+        429,
+        "RATE_LIMITED",
+    )
 
 
 def request_hash(body):
@@ -95,8 +140,13 @@ async def financial_create(request, collection, room_id, user, body, extra):
         if error.status != 409:
             raise
         existing = await store(request).db[collection].find_one(query)
+        # Store.insert maps every Mongo duplicate-key violation to 409, including
+        # unique business fields such as the normalized UTR. Only report an
+        # idempotency collision when a record with this key actually exists.
+        if not existing:
+            raise error
         require(
-            existing and existing["request_hash"] == fingerprint,
+            existing["request_hash"] == fingerprint,
             "Idempotency key already used for another request",
             409,
         )

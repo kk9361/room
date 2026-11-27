@@ -1,9 +1,10 @@
 "use client";
 import { useState, type FormEvent } from "react";
-import { ArrowUpRight, House, ShieldCheck, Wallet, Users } from "lucide-react";
+import { ArrowUpRight, Eye, EyeOff, House, ShieldCheck, Wallet, Users } from "lucide-react";
 import { login, post } from "@/lib/api";
 import type { User } from "@/lib/types";
 import { Field, FormError, Spinner } from "./ui";
+
 export function Auth({
   done,
   checking = false,
@@ -12,31 +13,45 @@ export function Auth({
   checking?: boolean;
 }) {
   const [register, setRegister] = useState(false),
+    [recovering, setRecovering] = useState(false),
     [identifier, setIdentifier] = useState(""),
     [password, setPassword] = useState(""),
     [display, setDisplay] = useState(""),
     [email, setEmail] = useState("");
   const [error, setError] = useState(""),
+    [notice, setNotice] = useState(""),
+    [showPassword, setShowPassword] = useState(false),
     [busy, setBusy] = useState(false);
-  async function submit(e: FormEvent) {
-    e.preventDefault();
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
     setBusy(true);
     setError("");
+    setNotice("");
     try {
-      if (register)
+      if (recovering) {
+        const result = await post<{ message: string }>("/auth/forgot-password", {
+          email: email.trim(),
+        });
+        setNotice(result.message);
+        return;
+      }
+      if (register) {
         await post("/auth/register", {
-          username: identifier,
+          username: `member_${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`,
+          email: email.trim(),
           password,
           display_name: display,
-          email: email || null,
         });
-      done(await login(identifier, password));
-    } catch (e) {
-      setError((e as Error).message);
+      }
+      done(await login(register ? email.trim() : identifier, password));
+    } catch (reason) {
+      setError((reason as Error).message);
     } finally {
       setBusy(false);
     }
   }
+
   return (
     <div className="auth-layout">
       <section className="auth-story">
@@ -77,87 +92,139 @@ export function Auth({
       <main className="auth-form-wrap">
         <div className="auth-form">
           <span className="eyebrow teal">YOUR HOME, IN BALANCE</span>
-          <h2>{register ? "Make yourself at home." : "Welcome back."}</h2>
+          <h2>
+            {recovering
+              ? "Reset your password."
+              : register
+                ? "Make yourself at home."
+                : "Welcome back."}
+          </h2>
           <p className="muted">
-            {register
-              ? "Create an account, then create a room or accept an invitation."
-              : "Sign in to see where things stand."}
+            {recovering
+              ? "Enter the email address on your account and we’ll send a one-time link."
+              : register
+                ? "Create an account with your email, then create a room or accept an invitation. Your name can match another roommate."
+                : "Sign in to see where things stand."}
           </p>
           {checking ? (
             <Spinner />
           ) : (
             <form onSubmit={submit} className="form-stack">
               <FormError error={error} />
+              {notice && (
+                <div className="alert success" role="status">
+                  {notice}
+                </div>
+              )}
+              <Field
+                label={register || recovering ? "Email address" : "Username or email"}
+              >
+                <input
+                  required
+                  type={register || recovering ? "email" : "text"}
+                  autoComplete={register || recovering ? "email" : "username"}
+                  value={register || recovering ? email : identifier}
+                  onChange={(event) =>
+                    register || recovering
+                      ? setEmail(event.target.value)
+                      : setIdentifier(event.target.value)
+                  }
+                  placeholder={
+                    register || recovering
+                      ? "you@example.com"
+                      : "Enter your username or email"
+                  }
+                />
+              </Field>
               {register && (
                 <Field label="Your name">
                   <input
                     required
                     autoComplete="name"
                     value={display}
-                    onChange={(e) => setDisplay(e.target.value)}
+                    onChange={(event) => setDisplay(event.target.value)}
                   />
                 </Field>
               )}
-              <Field label={register ? "Username" : "Username or email"}>
-                <input
-                  required
-                  autoComplete="username"
-                  value={identifier}
-                  onChange={(e) => setIdentifier(e.target.value)}
-                  placeholder={
-                    register ? "e.g. kavin" : "Enter your username or email"
-                  }
-                />
-              </Field>
-              {register && (
-                <Field label="Email (optional)">
-                  <input
-                    type="email"
-                    autoComplete="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                  />
-                </Field>
+              {!recovering && (
+                <div className="field">
+                  <label htmlFor="auth-password">
+                    {register ? "Password (at least 6 characters)" : "Password"}
+                  </label>
+                  <div className="password-wrap">
+                    <input
+                      id="auth-password"
+                      required
+                      type={showPassword ? "text" : "password"}
+                      minLength={register ? 6 : undefined}
+                      autoComplete={register ? "new-password" : "current-password"}
+                      value={password}
+                      onChange={(event) => setPassword(event.target.value)}
+                      placeholder="Enter your password"
+                    />
+                    <button
+                      type="button"
+                      className="password-toggle"
+                      aria-label={showPassword ? "Hide password" : "Show password"}
+                      onClick={() => setShowPassword((value) => !value)}
+                    >
+                      {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                    </button>
+                  </div>
+                </div>
               )}
-              <Field
-                label={
-                  register ? "Password (at least 12 characters)" : "Password"
-                }
-              >
-                <input
-                  required
-                  type="password"
-                  minLength={register ? 12 : undefined}
-                  autoComplete={register ? "new-password" : "current-password"}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Enter your password"
-                />
-              </Field>
               <button className="button primary full" disabled={busy}>
                 {busy
                   ? "Please wait…"
-                  : register
-                    ? "Create account"
-                    : "Sign in"}
-                <ArrowUpRight size={18} />
+                  : recovering
+                    ? "Send reset link"
+                    : register
+                      ? "Create account"
+                      : "Sign in"}
+                {!recovering && <ArrowUpRight size={18} />}
               </button>
+              {!recovering && !register && (
+                <button
+                  type="button"
+                  className="text-button"
+                  onClick={() => {
+                    setRecovering(true);
+                    setEmail(identifier.includes("@") ? identifier : "");
+                    setError("");
+                    setNotice("");
+                  }}
+                >
+                  Forgot password?
+                </button>
+              )}
               <button
                 type="button"
                 className="text-button"
                 onClick={() => {
-                  setRegister(!register);
+                  if (recovering) {
+                    setRecovering(false);
+                    setRegister(false);
+                    setIdentifier(email);
+                  } else {
+                    setRegister((value) => !value);
+                    setRecovering(false);
+                  }
                   setError("");
+                  setNotice("");
                 }}
               >
-                {register
-                  ? "Already have an account? Sign in"
-                  : "New here? Create an account"}
+                {recovering
+                  ? "Back to sign in"
+                  : register
+                    ? "Already have an account? Sign in"
+                    : "New here? Create an account"}
               </button>
-              <p className="auth-recovery">
-                Need a password reset? Contact your platform administrator.
-                Email recovery is not configured.
-              </p>
+              {register && (
+                <p className="auth-recovery">
+                  Your email is your sign-in name. Display names may be shared
+                  by roommates.
+                </p>
+              )}
             </form>
           )}
           <div className="privacy-foot">
